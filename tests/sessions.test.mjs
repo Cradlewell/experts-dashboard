@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildItems, groupClasses, split, clientRows, meetingLink, teachesOf, kindOf } from '../lib/sessions.mjs';
+import { buildItems, groupClasses, split, clientRows, meetingLink, teachesOf, kindOf, sessionTitle, usedApp } from '../lib/sessions.mjs';
 import { hasEnded } from '../lib/time.mjs';
 
 const now = { date: '2026-12-23', time: '12:00' };
@@ -18,7 +18,7 @@ test('group sessions at the same time are one class with its people', () => {
   assert.deepEqual(classes[0].counts, { total: 2, present: 1, absent: 1, unmarked: 0 });
   assert.equal(classes[0].ended, true);
   const s = split(classes, now);
-  // Today's 08:00 class has ended, so it is in Completed, not Today.
+  // Today's 08:00 class has ended: it is only on Completed, no longer on Today.
   assert.equal(s.today.length, 0); assert.equal(s.upcoming.length, 1); assert.equal(s.completed.length, 1);
 });
 
@@ -50,11 +50,38 @@ test('client rows count what each client came to', () => {
     row('b', 'c1', '2026-12-21', '08:00', '09:00', {}, 'Asha'),
     row('c', 'c1', '2026-12-26', '08:00', '09:00', {}, 'Asha'),
   ], now, new Map([['a', 'present']]));
-  assert.deepEqual(clientRows(items, 'one'), [{ id: 'c1', name: 'Asha', booked: 3, present: 1, absent: 0, unmarked: 1, next: { date: '2026-12-26', start: '08:00' } }]);
+  const [c] = clientRows(items, 'one');
+  assert.deepEqual({ ...c, sessions: undefined }, { id: 'c1', name: 'Asha', phone: '', booked: 3, present: 1, absent: 0, unmarked: 1, next: { date: '2026-12-26', start: '08:00' }, last: { date: '2026-12-21', start: '08:00' }, sessions: undefined });
+  // Each session, newest first, with whether she came.
+  assert.deepEqual(c.sessions.map((s) => [s.date, s.ended, s.att]), [['2026-12-26', false, null], ['2026-12-21', true, null], ['2026-12-20', true, 'present']]);
 });
 
 test('ended: by date, then by end time', () => {
   assert.equal(hasEnded('2026-12-22', '23:00', now), true);
   assert.equal(hasEnded('2026-12-23', '12:00', now), true);
   assert.equal(hasEnded('2026-12-23', '12:01', now), false);
+});
+
+test('a private yoga session says prenatal or postnatal', () => {
+  assert.equal(sessionTitle('Private Yoga Session', 'prenatal-yoga', { private: true }), 'Private Prenatal Yoga Session');
+  assert.equal(sessionTitle('Private Yoga Session', 'postnatal-yoga', { private: true }), 'Private Postnatal Yoga Session');
+  assert.equal(sessionTitle('Prenatal Yoga Class', 'prenatal-yoga', { group: true }), 'Prenatal Yoga Class');
+  assert.equal(sessionTitle('Lactation Consultation', 'lactation', {}), 'Lactation Consultation');
+});
+
+test('a session can be changed until 1 hour before it starts', async () => {
+  const { canChange } = await import('../lib/time.mjs');
+  const at = { date: '2026-12-23', time: '22:30' };
+  assert.ok(canChange('2026-12-23', '23:30', at));
+  assert.ok(!canChange('2026-12-23', '23:00', at));
+  assert.ok(!canChange('2026-12-23', '22:00', at));
+  // Across midnight: 00:15 is 45 minutes after 23:30, too late; 00:30 is just in time.
+  assert.ok(!canChange('2026-12-24', '00:15', { date: '2026-12-23', time: '23:30' }));
+  assert.ok(canChange('2026-12-24', '00:30', { date: '2026-12-23', time: '23:30' }));
+});
+
+test('the meeting app comes from the links the expert really uses', () => {
+  assert.equal(usedApp(['https://zoom.us/j/85012345678', 'https://zoom.us/j/85012345679', 'https://meet.google.com/abc-defg-hij']), 'Zoom');
+  assert.equal(usedApp(['https://meet.google.com/abc-defg-hij', 'https://app.cal.com/booking/x']), 'Google Meet');
+  assert.equal(usedApp(['https://app.cal.com/booking/x', '', null]), '');
 });

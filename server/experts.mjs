@@ -34,24 +34,29 @@ const shape = (r, groupIds, kinds) => ({
   teaches: teachesOf(list(r.services), groupIds, kinds.get(r.id) ?? new Set()),
 });
 
-// Every expert in the admin dashboard (sample profiles left out), with their dashboard access.
+// Every expert in the admin dashboard (sample profiles left out). blocked: the owner took their access away.
+// access: they can sign in (active in the admin dashboard, with an email there, and not blocked).
 export async function allExperts() {
   const [rows] = await db().query(
-    `SELECT p.*, a.enabled AS xd_enabled, a.perms AS xd_perms FROM professionals p LEFT JOIN xd_access a ON a.pro_id = p.id
+    `SELECT p.*, a.enabled AS xd_enabled FROM professionals p LEFT JOIN xd_access a ON a.pro_id = p.id
      WHERE p.kind = 'expert' ORDER BY p.sort_order, p.id`);
   const shown = rows.filter((r) => !hiddenSample(r));
   const [groupIds, kinds] = await Promise.all([groupServiceIds(), sessionKinds(shown.map((r) => r.id))]);
-  return shown.map((r) => ({ ...shape(r, groupIds, kinds), access: !!r.xd_enabled, perms: r.xd_perms ? obj(r.xd_perms) : null }));
+  return shown.map((r) => {
+    const e = shape(r, groupIds, kinds), blocked = r.xd_enabled !== null && r.xd_enabled !== undefined && !Number(r.xd_enabled);
+    return { ...e, blocked, access: e.active && !!e.email && !blocked };
+  });
 }
 
-// One expert who may sign in (active, with access), or null.
+// One expert who may sign in, or null. Every active expert with an email may, unless the owner blocked them
+// (an xd_access row with enabled 0). No row at all: never blocked.
 export async function expertWithAccess(where, value) {
   const col = where === 'email' ? 'LOWER(TRIM(p.email))' : 'p.id';
   const [rows] = await db().query(
-    `SELECT p.*, a.perms AS xd_perms, a.token_ver AS xd_ver FROM professionals p JOIN xd_access a ON a.pro_id = p.id
-     WHERE p.kind = 'expert' AND p.active = 1 AND a.enabled = 1 AND ${col} = ? ORDER BY p.sort_order, p.id`, [value]);
+    `SELECT p.*, COALESCE(a.token_ver, 0) AS xd_ver FROM professionals p LEFT JOIN xd_access a ON a.pro_id = p.id
+     WHERE p.kind = 'expert' AND p.active = 1 AND COALESCE(a.enabled, 1) = 1 AND ${col} = ? ORDER BY p.sort_order, p.id`, [value]);
   const r = rows.find((x) => !hiddenSample(x) && x.email);
   if (!r) return null;
   const [groupIds, kinds] = await Promise.all([groupServiceIds(), sessionKinds([r.id])]);
-  return { ...shape(r, groupIds, kinds), perms: obj(r.xd_perms), tokenVer: r.xd_ver };
+  return { ...shape(r, groupIds, kinds), tokenVer: Number(r.xd_ver) };
 }

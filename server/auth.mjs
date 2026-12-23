@@ -1,8 +1,8 @@
 // Signing in: an email address and a 6-digit code sent to it. No passwords.
 // - The owner: any address in OWNER_EMAILS.
-// - An expert: the email saved for them in the admin dashboard, once the owner has given them dashboard access.
+// - An expert: the email saved for them in the admin dashboard. Every active expert may, unless the owner blocked them.
 // After the code, the browser keeps a signed cookie (HttpOnly, 30 days). Every request checks it again against the
-// database, so removing an expert's access signs them out at once.
+// database, so blocking an expert (or making them inactive in the admin dashboard) signs them out at once.
 import { randomBytes, randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { db } from './db.mjs';
@@ -72,7 +72,7 @@ export async function checkCode(email, code) {
   }
   await db().query('UPDATE xd_codes SET expires_at = 0 WHERE email = ?', [email]); // a code works once
   const who = await whoByEmail(email);
-  return who ? { who } : { error: 'This email no longer has access. Ask the owner.' };
+  return who ? { who } : { error: 'This email cannot sign in. Ask the Cradlewell team.' };
 }
 
 // --- the cookie --------------------------------------------------------------------------------------

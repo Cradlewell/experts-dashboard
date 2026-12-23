@@ -1,9 +1,11 @@
 // The MySQL database of the Cradlewell app.
 //
-// This dashboard only READS the app's own tables (professionals, customers, sessions, custom_services): experts,
-// clients and classes are managed in the Cradlewell admin dashboard, never here.
-// Everything this dashboard keeps is in its own tables, all named xd_...: who has access and with which permissions,
-// attendance, follow-ups for the care team, and sign-in codes.
+// This dashboard reads the app's own tables (professionals, customers, sessions, custom_services). It writes to only
+// one of them: sessions, when an expert changes, cancels or adds one of their own sessions. Experts, clients and
+// services are managed in the Cradlewell admin dashboard, never here.
+// Everything else this dashboard keeps is in its own tables, all named xd_...: experts the owner blocked, attendance,
+// follow-ups for the care team, the sessions experts changed, meetings checked on Zoom or Google Meet, each expert's
+// connected Zoom or Google account, and sign-in codes.
 import mysql from 'mysql2/promise';
 import { env } from './env.mjs';
 
@@ -19,8 +21,8 @@ export const config = () => ({
 });
 
 const SCHEMA = [
-  // Experts (from the admin dashboard's professionals table) who may sign in, and what they may see and do.
-  // enabled 0: access removed. token_ver goes up when access is removed, so earlier sign-ins stop working.
+  // Every active expert may sign in; a row here with enabled 0 means the owner blocked them. token_ver goes up when
+  // they are blocked, so earlier sign-ins stop working. perms: no longer used, kept so existing databases need no change.
   `CREATE TABLE IF NOT EXISTS xd_access (
     pro_id VARCHAR(20) PRIMARY KEY,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
@@ -55,6 +57,26 @@ const SCHEMA = [
     done_at BIGINT NULL,
     INDEX (status), INDEX (pro_id)
   )`,
+  // Sessions an expert changed, cancelled or added (in the app's sessions table), so the owner can tell the client and
+  // update Cal.com, then mark it done. One row per change; a whole group class is one row with all its session IDs.
+  `CREATE TABLE IF NOT EXISTS xd_changes (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    pro_id VARCHAR(20) NOT NULL,
+    action VARCHAR(10) NOT NULL COMMENT 'change, cancel or add',
+    title VARCHAR(120) NOT NULL,
+    kind VARCHAR(10) NOT NULL COMMENT 'group or one',
+    people INT NOT NULL DEFAULT 1,
+    client VARCHAR(80) NULL COMMENT 'the client, when the change is for one person',
+    session_ids JSON NOT NULL,
+    before_json JSON NULL COMMENT '{date, start, end, meetUrl} before',
+    after_json JSON NULL COMMENT '{date, start, end, meetUrl} after',
+    done_by VARCHAR(120) NOT NULL,
+    done_at BIGINT NOT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'open' COMMENT 'open or done',
+    handled_by VARCHAR(120) NULL,
+    handled_at BIGINT NULL,
+    INDEX (status), INDEX (pro_id)
+  )`,
   // Sign-in codes sent by email: only a keyed hash of the code is kept.
   `CREATE TABLE IF NOT EXISTS xd_codes (
     email VARCHAR(120) PRIMARY KEY,
@@ -67,14 +89,85 @@ const SCHEMA = [
   )`,
 ];
 
+// Meetings the server asked Zoom or Google Meet about, for attendance (server/autoatt.mjs). mkey: g|service|date|start
+// for a group class, s|sessionId for a 1-to-1 session. joined: who joined (name and minutes only, no emails), each
+// with the session they were matched to.
+const MEETINGS = `CREATE TABLE IF NOT EXISTS xd_meetings (
+  pro_id VARCHAR(20) NOT NULL,
+  mkey VARCHAR(120) NOT NULL,
+  app VARCHAR(10) NOT NULL COMMENT 'zoom or meet',
+  status VARCHAR(10) NOT NULL COMMENT 'done, waiting, error, none (no record) or failed',
+  tries INT NOT NULL DEFAULT 0,
+  checked_at BIGINT NOT NULL,
+  joined JSON NULL COMMENT '[{name, minutes, sessionId}]',
+  note VARCHAR(200) NOT NULL DEFAULT '',
+  PRIMARY KEY (pro_id, mkey)
+)`;
+
+// Each expert's own Zoom or Google account, connected on their Overview (server/connect.mjs). The tokens are sealed
+// with a key made from XD_SECRET; account is the Zoom or Google email they connected.
+const CONNECTIONS = `CREATE TABLE IF NOT EXISTS xd_connections (
+  pro_id VARCHAR(20) NOT NULL,
+  app VARCHAR(10) NOT NULL COMMENT 'zoom or meet',
+  account VARCHAR(120) NOT NULL DEFAULT '',
+  scopes VARCHAR(1000) NOT NULL DEFAULT '' COMMENT 'what Google or Zoom allowed, space separated',
+  access_enc TEXT NOT NULL,
+  refresh_enc TEXT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  status VARCHAR(10) NOT NULL DEFAULT 'ok' COMMENT 'ok, or broken (connect again)',
+  note VARCHAR(200) NOT NULL DEFAULT '',
+  connected_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (pro_id, app)
+)`;
+
+// Meetings the dashboard made for experts on the Cradlewell calendar (server/links.mjs): one per group class or 1-to-1
+// session (mkey as in xd_meetings). remote_id: the Google Calendar event or Zoom meeting. status: ok, pending (Google
+// is still making the Meet link) or deleted.
+const LINKS = `CREATE TABLE IF NOT EXISTS xd_links (
+  pro_id VARCHAR(20) NOT NULL,
+  mkey VARCHAR(120) NOT NULL,
+  app VARCHAR(10) NOT NULL COMMENT 'zoom or meet',
+  remote_id VARCHAR(200) NOT NULL,
+  url VARCHAR(300) NOT NULL DEFAULT '',
+  date DATE NOT NULL, start CHAR(5) NOT NULL, end CHAR(5) NOT NULL,
+  status VARCHAR(10) NOT NULL DEFAULT 'ok',
+  note VARCHAR(200) NOT NULL DEFAULT '',
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (pro_id, mkey)
+)`;
+
+// Times an expert is busy in their own Google Calendar (server/links.mjs, every 10 minutes). The Cradlewell app reads it
+// and does not offer families those times. Only the times, never what the event is.
+const BUSY = `CREATE TABLE IF NOT EXISTS xd_busy (
+  pro_id VARCHAR(20) NOT NULL,
+  date DATE NOT NULL, start CHAR(5) NOT NULL, end CHAR(5) NOT NULL,
+  INDEX (pro_id, date)
+)`;
+
 let pool = null;
 export function db() {
   pool ??= mysql.createPool({ ...config(), dateStrings: true, connectionLimit: 10, queueLimit: 100, multipleStatements: false });
   return pool;
 }
 
+// meetings / connections: false when the database user may not make that table (an install from before attendance
+// came from Zoom and Google Meet, without its grant): the rest of the dashboard works without it.
 export async function connect() {
   for (const sql of SCHEMA) await db().query(sql);
+  const ok = { meetings: true, connections: true };
+  try { await db().query(MEETINGS); }
+  catch (e) { ok.meetings = false; console.log(`Auto attendance off: cannot make the xd_meetings table (${e.code ?? e.message}). See the README, "Database user".`); }
+  try {
+    await db().query(CONNECTIONS);
+    // A table made before scopes was kept (local tries): add the column.
+    const [[has]] = await db().query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'xd_connections' AND column_name = 'scopes'`);
+    if (!Number(has.n)) await db().query(`ALTER TABLE xd_connections ADD COLUMN scopes VARCHAR(1000) NOT NULL DEFAULT '' AFTER account`);
+  } catch (e) { ok.connections = false; console.log(`Connect Zoom / Google off: cannot make the xd_connections table (${e.code ?? e.message}). See the README, "Database user".`); }
+  ok.links = ok.connections;
+  try { await db().query(LINKS); await db().query(BUSY); }
+  catch (e) { ok.links = false; console.log(`Meeting links off: cannot make the xd_links and xd_busy tables (${e.code ?? e.message}). See the README, "Database user".`); }
+  return ok;
 }
 
 export async function close() {

@@ -1,47 +1,67 @@
 # Cradlewell experts dashboard
 
 A separate website where each Cradlewell expert signs in and sees **only their own** classes, 1-to-1 sessions and
-clients, and marks who came. The owner decides who can sign in and which tabs each expert sees.
+clients, marks who came, and can change, cancel or add their own sessions. Every active expert with an email in the
+admin dashboard can sign in and do everything on their own dashboard; the owner can block one.
 
-It reads the Cradlewell app's MySQL database. Experts, clients, classes and bookings are still managed in the
-Cradlewell admin dashboard; this dashboard never changes them.
+It uses the Cradlewell app's MySQL database. Experts, clients and services are still managed in the Cradlewell admin
+dashboard. The one app table this dashboard writes to is `sessions`, when an expert changes, cancels or adds one of
+their own sessions; each such change is listed for the owner.
 
 ## What experts see
 
-| Tab | Pages | Shown when |
-|---|---|---|
-| Overview | today's numbers, what is coming up, what is still to mark | always (if allowed) |
-| Group classes | Today · Upcoming · Completed | the expert teaches group classes |
-| 1-to-1 sessions | Today · Upcoming · Completed | the expert has 1-to-1 sessions |
-| Clients | Group · 1-to-1 (only the kinds they teach) | always (if allowed) |
+Every expert sees every tab (a tab for a kind they do not teach is simply empty):
 
-- Whether an expert teaches group classes, 1-to-1 or both comes from their services in the admin dashboard
-  (Garbha Samskar, Prenatal Yoga, Postnatal Yoga, and services added with class times, are group classes), and from
-  the sessions they already have. Someone who teaches only one kind never sees the other tab.
-- **Completed** is where attendance is marked. For someone absent, the expert can ask the care team for a make-up
-  class or for one more session in the package. The care team does it in the admin dashboard, then marks it done
-  on the owner's **Follow-ups** page.
+| Tab | Pages |
+|---|---|
+| Overview | today's numbers, what is coming up, what is still to mark |
+| Group classes | Today · Upcoming · Completed |
+| 1-to-1 sessions | Today · Upcoming · Completed |
+| Clients | Group · 1-to-1 |
+| My times | weekly hours (each day on or off, its own start times) and leave, for experts on the Cradlewell calendar; free times from Cal.com, read only, for the rest |
+
+- **Today** lists all of today's classes and sessions. Once a class has ended it shows how many booked, came and
+  were absent; **Mark attendance** (or **See who came**) opens the names to mark each person present or absent.
+- **Completed** is a table, one row per class (date and time, class, booked, came, absent, not marked). Clicking a
+  class opens everyone who booked it, to mark or change attendance. For someone absent, the expert can ask the care
+  team for a make-up class or to extend the package by one session. The care team does it in the admin dashboard,
+  then marks it done on the owner's **Follow-ups** page. 1-to-1 sessions are a table too, attendance in each row.
+- **Upcoming** is a table too: date, time, class (and how many booked) or client, and the meeting link to copy or
+  open. **Change** opens the date, start, end and meeting link to change, and **Cancel this class** (or session).
+  For a group class the change is for everyone booked into it. Today's classes and sessions that have not ended have
+  **Change** too.
+- **Upcoming** and **Completed** have From and To dates (a calendar), right of the sub-tabs, to show only those days: up to 60 days ahead
+  on Upcoming, 60 days back on Completed. Long lists come in pages: 10, 15, 50, 75 or 100 rows a page (the browser
+  remembers the choice), with page numbers.
 - Meeting links come from the Cal.com booking (Zoom or Google Meet). A booking with no video link is shown in red.
-- Clients appear by name only: no phone numbers or emails.
+- **Clients** has Active (a session still to come; shown first) and Completed (every booking done, with the last
+  session). Clicking a client opens their sessions: each one that has ended with whether they came (to mark or
+  change, and for an absence ask for a make-up or extra session), then what is still to come, each with **Change**
+  (move or cancel it for this client only). **Add a session** adds one more for the client: same booking and
+  service, at a new date and time, shown as an "extra session" (for a group class it joins the class at that time,
+  with its meeting link). Clients appear by name only: no phone numbers or emails.
+- Changes go straight into the app's `sessions` table: cancelling sets the status to `cancelled`, the app's own way
+  (no row is deleted). The dashboard does not email the client or change Cal.com: the owner's **Changes** page lists
+  each change for that.
 
 ## What the owner sees
 
 Sign in with an address listed in `OWNER_EMAILS`.
 
-- **Experts**: every expert from the admin dashboard. **Give access** lets one sign in with the email saved there
-  (an expert with no email must get one in the admin dashboard first). **Remove** signs them out at once.
-- **Permissions**: for each expert, each tab and page: No access, Read, Write or Edit.
-  - Read: look only.
-  - Write (Completed pages): mark attendance, ask for a make-up.
-  - Edit (Completed pages): also change a mark, ask to extend a package.
+- **Experts**: every expert from the admin dashboard. Every active one with an email there can sign in (an expert
+  with no email must get one in the admin dashboard first). **Block** signs one out at once and keeps them out (for
+  someone who has left, say); **Unblock** lets them back. Making an expert inactive in the admin dashboard also
+  stops them.
 - **Follow-ups**: make-ups and extensions experts asked for.
+- **Changes**: sessions experts moved, cancelled or added: when, who, the session, what it was and what it is now.
+  Tell the client (and update Cal.com if needed), then **Mark done**.
 
 ## Signing in
 
 Email and a 6-digit code (no passwords). The code is sent by email, works for 10 minutes and once only; 5 wrong
 tries end it; at most 5 codes an hour per email. The answer is the same for every email, so nobody can find out who
-has access. After signing in, the browser keeps a signed HttpOnly cookie for 30 days; every request checks the
-database again, so removing access works at once.
+can sign in. After signing in, the browser keeps a signed HttpOnly cookie for 30 days; every request checks the
+database again, so blocking an expert works at once.
 
 ## Run it on your computer
 
@@ -54,7 +74,7 @@ npm start                       # http://localhost:5180
 
 For the demo database set `MYSQL_DATABASE=cradlewell_xd_demo`, `OWNER_EMAILS=owner@example.com` and
 `XD_DEV_CODES=1` (codes are printed in the terminal instead of emailed). Demo experts: neha@, sowmya@, meera@,
-ritu@example.com (with access), kavya@example.com (no access yet), and Pooja (no email).
+ritu@, kavya@example.com (all can sign in), and Pooja (no email, so she cannot).
 `npm run demo-db` refuses any database whose name does not end in `_demo` or `_test`.
 For a demo you can also set `XD_FIXED_CODE=112233`: then that is the code for every email, every time. Anyone who
 knows an expert's email could then sign in as them, so never set it on the live server.
@@ -72,26 +92,168 @@ Tests: `npm test` (rules) and `npm run test:e2e` (the whole server against `crad
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | email for the codes (same as the Cradlewell app) |
 | `XD_SECURE_COOKIE=1` | on the live server (behind HTTPS) |
 | `XD_SECRET` | made by the server on first start; keep it secret |
+| `XD_PUBLIC_URL` | the dashboard's address, e.g. https://experts.cradlewell.com (Zoom and Google send experts back to it) |
+| `ZOOM_…`, `GOOGLE_…`, `XD_AUTO_DEMO` | optional: attendance from Zoom and Google Meet (below) |
 
 ## Database user
 
-Give the dashboard its own MySQL user that can only **read** the app's tables and has its own `xd_` tables:
+Give the dashboard its own MySQL user that can **read** the app's tables, **change and add** rows in `sessions` (for
+experts' own session changes), and has its own `xd_` tables:
 
 ```sql
 CREATE USER 'experts_dashboard'@'localhost' IDENTIFIED BY '…a long password…';
 GRANT SELECT ON cradlewell.professionals TO 'experts_dashboard'@'localhost';
+GRANT UPDATE (work_days, slots, day_slots) ON cradlewell.professionals TO 'experts_dashboard'@'localhost';
 GRANT SELECT ON cradlewell.customers TO 'experts_dashboard'@'localhost';
-GRANT SELECT ON cradlewell.sessions TO 'experts_dashboard'@'localhost';
+GRANT UPDATE (version) ON cradlewell.customers TO 'experts_dashboard'@'localhost';
+GRANT SELECT, INSERT, DELETE ON cradlewell.leaves TO 'experts_dashboard'@'localhost';
+GRANT SELECT, UPDATE ON cradlewell.meta TO 'experts_dashboard'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON cradlewell.sessions TO 'experts_dashboard'@'localhost';
 GRANT SELECT ON cradlewell.custom_services TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_access TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_attendance TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_followups TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_codes TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_changes TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_meetings TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_connections TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_links TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_busy TO 'experts_dashboard'@'localhost';
 ```
+
+For the Cradlewell calendar (below), an existing install also needs the `professionals` UPDATE, `customers` UPDATE,
+`leaves`, `meta`, `xd_links` and `xd_busy` lines: My times saves days, times and leave where the app reads them and
+tells the app to load again; meeting links are saved in the session and the family's app told. The Cradlewell app's own
+database user reads `xd_busy` (it has every right on its database already).
+
+An existing install needs the two new lines before it runs this version: the `xd_changes` grant (the server makes
+that table when it starts, so without it the server cannot start) and `INSERT, UPDATE` on `sessions` (without it,
+an expert who tries to change a session is told the server is not allowed to yet).
+
+For attendance from Zoom and Google Meet, an existing install also needs the `xd_meetings` and `xd_connections` lines.
+Without them the dashboard works as before, attendance is just not filled in by itself, and experts see no Connect
+buttons (the server says so when it starts).
 
 (MySQL lets you grant on these tables before they exist; the dashboard makes them.)
 
-On its first start the server makes its tables: `xd_access`, `xd_attendance`, `xd_followups`, `xd_codes`.
+On its first start the server makes its tables: `xd_access` (experts the owner blocked), `xd_attendance`,
+`xd_followups`, `xd_changes`, `xd_codes`, `xd_meetings` (meetings checked on Zoom or Google Meet), `xd_links` (meetings
+it made), `xd_busy` (times experts are busy in their Google Calendar), `xd_connections`
+(each expert's connected Zoom or Google account, its tokens encrypted with a key made from `XD_SECRET`). (`xd_access.perms` is no longer used; it stays so existing databases need
+no change.)
+
+## Attendance from Zoom and Google Meet
+
+Optional. When it is on, the server looks at each class and 1-to-1 session about 10 minutes after it ends, asks Zoom
+or Google Meet who joined, and fills in attendance:
+
+- **Present**: someone booked joined (matched by email, or else by name: "Divya S." matches "Divya Sharma") and stayed
+  long enough: 30 minutes of a 1-hour (or longer) class, 20 of a 45-minute one, 10 of a shorter one. Rejoins are added up.
+- **Absent**: everyone else booked: they left early, or did not join, or joined under a name that could not be
+  matched ("iPhone", a phone number). The class shows who joined but was not matched, with their minutes.
+- Only a class or session without a Zoom or Meet link (or one Zoom or Google has no record of) is left for the expert
+  to mark.
+- It never changes a mark someone already made. A mark it makes is **locked**: nobody can change it on the dashboard.
+  The expert can still ask the care team for a make-up for someone it marked absent.
+- If Zoom or Google has no record yet, it looks again (15, 30, 45 … minutes later, about 7 hours in all).
+
+Only meetings whose link has a Zoom meeting ID (`zoom.us/j/…`) or a Meet code (`meet.google.com/abc-defg-hij`) can be
+looked up; a personal Zoom link (`zoom.us/my/…`) cannot. Only names and minutes are kept (`xd_meetings`), no emails.
+
+Whose Zoom or Google it reads: the expert's own account if they connected it (best, below), else a company account
+(further below), else nothing and the expert marks attendance.
+
+### Each expert connects their own account (best)
+
+Each expert has their own Zoom or Google account (yoga: Zoom; everything else: Google). On their **Overview** they press
+**Connect Zoom** or **Connect Google**, sign in, and allow access. That is all: an expert added in the
+admin dashboard later does the same, with no change to `.env.local` and no restart. They can **Disconnect** there at any
+time; if Zoom or Google stops the connection (a changed password, access removed), it says "Stopped working" and they
+press **Connect again**. The owner's Experts page shows who has connected.
+
+Set up once (the buttons show only for the apps set up here):
+
+1. `XD_PUBLIC_URL`: the dashboard's address, e.g. `https://experts.cradlewell.com` (on your computer you can leave it out:
+   `http://localhost:5180` is used).
+2. **Zoom**: on [marketplace.zoom.us](https://marketplace.zoom.us), Develop → Build App → **General app**, "User-managed".
+   - Redirect URL for OAuth and the OAuth allow list: `<XD_PUBLIC_URL>/api/oauth/zoom/callback`.
+   - Scopes: `user:read:user`, `meeting:read:list_past_instances`, `report:read:list_meeting_participants`, and for
+     the Cradlewell calendar (making the meetings) `meeting:write:meeting`, `meeting:read:meeting`,
+     `meeting:update:meeting`, `meeting:delete:meeting`.
+   - Put its Client ID and Client Secret in `.env.local` as `ZOOM_OAUTH_CLIENT_ID`, `ZOOM_OAUTH_CLIENT_SECRET`.
+   - Until Zoom has reviewed and published the app, only users on your own Zoom account can connect: use the app's
+     "Local test" / "Beta test" options for the experts, or submit it for review.
+   - Each expert's Zoom needs a paid plan (Pro or up): free Zoom keeps no list of who joined.
+3. **Google**: in Google Cloud Console, turn on the **Google Meet REST API** and the **Google Calendar API**. OAuth
+   consent screen: add the scopes `https://www.googleapis.com/auth/meetings.space.readonly` (who joined),
+   `https://www.googleapis.com/auth/calendar.events` (the meeting and the family's invite) and
+   `https://www.googleapis.com/auth/calendar.freebusy` (busy times, never what the events are). Credentials → OAuth client of type **Web application**,
+   authorised redirect URI `<XD_PUBLIC_URL>/api/oauth/meet/callback`. Put its ID and secret in `.env.local` as
+   `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`.
+   - Until Google verifies the app, add each expert's Google email under "Test users", and they see an "unverified
+     app" warning (Advanced → continue). For a Google Workspace account, make the consent screen "Internal" instead.
+   - In "Testing" mode Google ends the connection after 7 days; publish the app ("In production") to keep it.
+4. Restart once. The server's log says which apps experts can connect.
+
+The tokens are kept encrypted in `xd_connections` with a key made from `XD_SECRET`: keep `XD_SECRET` the same, or every
+expert has to connect again.
+
+### The Cradlewell calendar (instead of Cal.com)
+
+In the admin dashboard, an expert's **Calendar** is either **Cradlewell calendar** or **Cal.com**. On the Cradlewell
+calendar:
+
+- **Times.** **My times** looks like a Cal.com booking page: the month on the left (open days filled, leave in red, a dot
+  where sessions are booked), the chosen day's times on the right. There the expert turns that weekday on or off, adds
+  or removes its start times (they repeat every week), reschedules a booked session, or takes that one day off. Each
+  weekday has its own start times (saved in `professionals.day_slots`; `work_days` and `slots` are kept too, for older app versions), and
+  leave for whole days. The app offers families those times, minus what is booked, what the care team keeps free, and
+  the times the expert is busy in their own Google Calendar (copied every 10 minutes into `xd_busy`: times only, never
+  what the events are).
+- **Booked sessions first.** Turning off a day, removing a time or adding leave where families have booked is refused:
+  the page lists those sessions, each with **Reschedule**, and the change saves once they are moved. Group classes keep
+  their own fixed times. If the care team changes the days or times in the admin form, the per-day times are cleared
+  and the admin's times apply to every working day.
+- **Meeting links.** Every minute the dashboard makes the meeting of each new booking in the expert's own account:
+  a Google Calendar event with a Meet link, the family invited by email (Google sends the invite and its reminders),
+  or a Zoom meeting for yoga. A group class gets one meeting for everyone in it (no invites; the link is in the app).
+  The link is saved in the session, so the family's app, this dashboard and the attendance check all use it. When a
+  session is moved the meeting moves (the family gets Google's update); when it is cancelled the meeting is removed.
+- **Before the expert connects**, bookings have no meeting link yet (the app's placeholder): the expert's Overview
+  asks them to connect, and the owner's Experts page counts them under "No link".
+- Cal.com bookings, and a session the expert gave a link of their own (Change), are never touched.
+
+### A company account that hosts the meetings
+
+**Zoom** (a paid plan, Pro or up, on the account that hosts the meetings: the free plan keeps no list of who joined):
+
+1. Sign in to [marketplace.zoom.us](https://marketplace.zoom.us) as an admin of that Zoom account. Develop → Build App →
+   **Server-to-Server OAuth App**.
+2. Scopes: `meeting:read:list_past_instances:admin` and `report:read:list_meeting_participants:admin` (on older Zoom
+   accounts: `meeting:read:admin` and `report:read:admin`). Activate the app.
+3. Put its Account ID, Client ID and Client Secret in `.env.local` as `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`,
+   `ZOOM_CLIENT_SECRET`, and restart.
+
+It covers every user in that Zoom account. Experts with their own separate Zoom accounts are not covered.
+
+**Google Meet**, one of:
+
+- **Google Workspace** (best: covers every expert's meetings). In Google Cloud Console: turn on the **Google Meet REST
+  API**, make a service account and a JSON key for it. In the Workspace Admin console → Security → API controls →
+  Domain-wide delegation: add the service account's client ID with the scope
+  `https://www.googleapis.com/auth/meetings.space.readonly`. Set `GOOGLE_SERVICE_ACCOUNT_FILE` to the key's path. It reads
+  each meeting as the expert (their email in the admin dashboard must be their Workspace account), or as
+  `GOOGLE_MEET_AS` when one account hosts all the meetings.
+- **One Google account** (Gmail too) that hosts all the meetings. In Google Cloud Console: turn on the **Google Meet
+  REST API**, set up the OAuth consent screen, and make an OAuth client of type **Desktop app**. Put its
+  `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env.local`, run `npm run google-token` and sign in as that account.
+  It adds `GOOGLE_REFRESH_TOKEN`.
+
+Restart after changing these. The server says on start which apps are on; problems are written to its log.
+
+**Demo**: with the demo database, `XD_AUTO_DEMO=1` makes up who joined each class and session (the same every time),
+so you can see it working without Zoom or Google keys. It is ignored for any database whose name does not end in
+`_demo` or `_test`.
 
 ## Put it live (next to the Cradlewell app)
 
