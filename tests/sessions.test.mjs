@@ -18,7 +18,8 @@ test('group sessions at the same time are one class with its people', () => {
   assert.deepEqual(classes[0].counts, { total: 2, present: 1, absent: 1, unmarked: 0 });
   assert.equal(classes[0].ended, true);
   const s = split(classes, now);
-  assert.equal(s.today.length, 1); assert.equal(s.upcoming.length, 1); assert.equal(s.completed.length, 1);
+  // Today's 08:00 class has ended, so it is in Completed, not Today.
+  assert.equal(s.today.length, 0); assert.equal(s.upcoming.length, 1); assert.equal(s.completed.length, 1);
 });
 
 test('a private yoga session is one-to-one', () => {

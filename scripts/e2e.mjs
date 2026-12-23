@@ -67,8 +67,10 @@ try {
   check('mark present', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'present' } })).status === 200);
   check('change a mark needs Edit (Neha has Write)', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'absent' } })).status === 403);
   check('mark absent', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done2.sessionId, status: 'absent' } })).status === 200);
-  const future = view.groupUpcoming[0].people[0];
-  check('cannot mark a class that has not happened', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: future.sessionId, status: 'present' } })).status === 400);
+  check('upcoming group classes: a count, no names', view.groupUpcoming.every((c) => typeof c.booked === 'number' && !('people' in c)) && view.groupToday.every((c) => !('people' in c)));
+  check('today has no class that has ended', view.groupToday.every((c) => !c.ended) && view.oneToday.every((s) => !s.ended));
+  const [[future]] = await db().query("SELECT id FROM sessions WHERE pro_id = 'CW-E-101' AND date > CURDATE() LIMIT 1");
+  check('cannot mark a class that has not happened', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: future.id, status: 'present' } })).status === 400);
   const [[other]] = await db().query("SELECT id FROM sessions WHERE pro_id = 'CW-E-102' AND date < CURDATE() LIMIT 1");
   check("cannot mark another expert's session", (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: other.id, status: 'present' } })).status === 404);
   check('make-up for someone present refused', (await call('/api/expert/followup', { cookie: neha, body: { sessionId: done.sessionId, action: 'makeup' } })).status === 400);

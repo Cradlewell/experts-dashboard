@@ -34,8 +34,10 @@ export async function expertView(me, now = nowIST()) {
 
   const groups = split(groupClasses(items), now);
   const ones = split(items.filter((x) => x.kind === 'one'), now);
-  if (L('group.today')) out.groupToday = groups.today;
-  if (L('group.upcoming')) out.groupUpcoming = groups.upcoming;
+  // Before a group class only the number booked is shown, not the names (names come with attendance, after it).
+  const countOnly = ({ people, counts, ...c }) => ({ ...c, booked: people.length });
+  if (L('group.today')) out.groupToday = groups.today.map(countOnly);
+  if (L('group.upcoming')) out.groupUpcoming = groups.upcoming.map(countOnly);
   if (L('group.completed')) out.groupCompleted = groups.completed;
   if (L('one.today')) out.oneToday = ones.today;
   if (L('one.upcoming')) out.oneUpcoming = ones.upcoming;
