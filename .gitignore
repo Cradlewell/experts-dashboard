@@ -1,0 +1,5 @@
+node_modules/
+# Local settings and secrets (database password, SMTP password, XD_SECRET)
+.env.local
+.claude/
+.vscode/

@@ -1,0 +1,103 @@
+// Makes a DEMO database to try the dashboard on your own computer: a few experts, clients and sessions around today,
+// in the same table shapes as the Cradlewell app. Usage: npm run demo-db
+//
+// It only ever writes to a database whose name ends in _demo or _test (default: cradlewell_xd_demo), and it empties
+// that database's tables first. It never touches the real Cradlewell database.
+import mysql from 'mysql2/promise';
+import { config } from '../server/db.mjs';
+import { connect, close } from '../server/db.mjs';
+import { nowIST, addDays } from '../lib/time.mjs';
+import { defaultPerms } from '../lib/perms.mjs';
+
+export async function makeDemo(database = process.env.MYSQL_DATABASE || 'cradlewell_xd_demo', { quiet = false } = {}) {
+  if (!/_(demo|test)$/.test(database)) throw new Error(`Refusing to write demo data to "${database}": the name must end in _demo or _test.`);
+  const c = config();
+  const admin = await mysql.createConnection({ host: c.host, port: c.port, user: c.user, password: c.password, dateStrings: true });
+  await admin.query(`CREATE DATABASE IF NOT EXISTS \`${database}\``);
+  await admin.query(`USE \`${database}\``);
+  // The Cradlewell app's tables, with the columns this dashboard reads.
+  for (const sql of [
+    `CREATE TABLE IF NOT EXISTS professionals (id VARCHAR(20) PRIMARY KEY, kind ENUM('expert','nurse') NOT NULL, name VARCHAR(80) NOT NULL, role VARCHAR(30) NOT NULL DEFAULT 'consultant',
+      designation VARCHAR(80) NOT NULL, email VARCHAR(120) NULL, active TINYINT(1) NOT NULL DEFAULT 1, cal_url VARCHAR(255) NULL, mode VARCHAR(60) NULL, services JSON NULL,
+      sort_order INT NOT NULL DEFAULT 0, sample TINYINT(1) NOT NULL DEFAULT 0)`,
+    `CREATE TABLE IF NOT EXISTS customers (id VARCHAR(20) PRIMARY KEY, name VARCHAR(80) NOT NULL, mobile VARCHAR(20) NULL, email VARCHAR(120) NULL)`,
+    `CREATE TABLE IF NOT EXISTS sessions (id VARCHAR(40) PRIMARY KEY, booking_id VARCHAR(30) NOT NULL, customer_id VARCHAR(20) NOT NULL, pro_id VARCHAR(20) NOT NULL,
+      service_id VARCHAR(40) NOT NULL, title VARCHAR(120) NOT NULL, date DATE NOT NULL, start CHAR(5) NOT NULL, end CHAR(5) NOT NULL, mode VARCHAR(10) NOT NULL,
+      status VARCHAR(20) NOT NULL, data JSON NOT NULL, INDEX (pro_id, date))`,
+    `CREATE TABLE IF NOT EXISTS custom_services (id VARCHAR(40) PRIMARY KEY, name VARCHAR(60) NOT NULL, group_class JSON NULL, active TINYINT(1) NOT NULL DEFAULT 1, removed TINYINT(1) NOT NULL DEFAULT 0)`,
+  ]) await admin.query(sql);
+  for (const t of ['professionals', 'customers', 'sessions', 'custom_services']) await admin.query(`DELETE FROM ${t}`);
+  process.env.MYSQL_DATABASE = database;
+  await connect(); // the dashboard's own xd_ tables
+  for (const t of ['xd_access', 'xd_attendance', 'xd_followups', 'xd_codes']) await admin.query(`DELETE FROM ${t}`);
+
+  const experts = [
+    ['CW-E-101', 'Neha R.', 'Yoga Instructor', 'neha@example.com', 'Online (Zoom)', ['prenatal-yoga', 'postnatal-yoga'], 'https://cal.com/neha-yoga'],
+    ['CW-E-102', 'Sowmya P.', 'Garbha Samskar Educator', 'sowmya@example.com', 'Online (Google Meet)', ['garbha-samskar'], 'https://cal.com/sowmya-garbha'],
+    ['CW-E-103', 'Meera S.', 'Lactation Consultant', 'meera@example.com', 'Online (Google Meet)', ['lactation'], 'https://cal.com/meera-lactation'],
+    ['CW-E-104', 'Kavya M.', 'Psychologist', 'kavya@example.com', 'Online (Zoom)', ['mental-wellness'], 'https://cal.com/kavya-wellness'],
+    ['CW-E-105', 'Ritu A.', 'Childbirth Educator', 'ritu@example.com', 'Online (Google Meet)', ['childbirth-class', 'birth-prep'], 'https://cal.com/ritu-birth'],
+    ['CW-E-106', 'Pooja V.', 'Baby Massage Trainer', null, 'Online (Zoom)', ['baby-massage'], 'https://cal.com/pooja-massage'],
+  ];
+  for (const [i, [id, name, designation, email, mode, services, cal]] of experts.entries()) {
+    await admin.query('INSERT INTO professionals (id, kind, name, designation, email, mode, services, cal_url, sort_order) VALUES (?,?,?,?,?,?,?,?,?)',
+      [id, 'expert', name, designation, email, mode, JSON.stringify(services), cal, i]);
+  }
+  await admin.query(`INSERT INTO custom_services (id, name, group_class) VALUES ('childbirth-class','Childbirth Class',?), ('baby-massage','Baby Massage',?), ('birth-prep','Birth Preparation',NULL)`,
+    [JSON.stringify({ days: [0, 4], start: '19:00', end: '20:00' }), JSON.stringify({ days: [3], start: '17:00', end: '18:00' })]);
+  const names = ['Ananya K.', 'Divya S.', 'Fatima N.', 'Lakshmi R.', 'Priya M.', 'Swathi B.', 'Harini T.', 'Rekha J.', 'Bhavana P.', 'Nandini G.'];
+  const cid = (i) => `CW-C-${9001 + i}`;
+  for (const [i, n] of names.entries()) await admin.query('INSERT INTO customers (id, name, mobile) VALUES (?,?,?)', [cid(i), n, null]);
+
+  const now = nowIST();
+  const dow = (d) => new Date(`${d}T00:00:00Z`).getUTCDay();
+  let n = 0;
+  const add = async (pro, svc, title, date, start, end, cust, extra) => {
+    n += 1;
+    await admin.query('INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+      [`CW-S-D${n}`, `CW-BK-D${n}`, cid(cust), pro, svc, title, date, start, end, 'online', 'confirmed', JSON.stringify({ seq: 1, of: 1, ...extra })]);
+  };
+  // Group classes: everyone booked into the same class gets the same Cal.com meeting link.
+  const classes = [
+    ['CW-E-101', 'prenatal-yoga', 'Prenatal Yoga Class', [1, 3], '08:00', '09:00', [0, 1, 2, 3, 4], 'https://zoom.us/j/8123456'],
+    ['CW-E-101', 'postnatal-yoga', 'Postnatal Yoga Class', [2, 5], '07:00', '08:00', [5, 6], 'https://zoom.us/j/8765432'],
+    ['CW-E-102', 'garbha-samskar', 'Garbha Samskar Class', [3, 6], '10:00', '11:00', [0, 2, 5, 8], 'https://meet.google.com/abc-defg-'],
+    ['CW-E-105', 'childbirth-class', 'Childbirth Class', [0, 4], '19:00', '20:00', [1, 3, 5, 6], 'https://meet.google.com/rst-uvwx-'],
+    ['CW-E-106', 'baby-massage', 'Baby Massage Class', [3], '17:00', '18:00', [6, 8], 'https://app.cal.com/booking/'],
+  ];
+  for (let day = -21; day <= 21; day++) {
+    const date = addDays(now.date, day);
+    for (const [pro, svc, title, days, start, end, people, link] of classes) {
+      if (!days.includes(dow(date))) continue;
+      for (const p of people) await add(pro, svc, title, date, start, end, p, { group: true, meetUrl: `${link}${date.replace(/-/g, '').slice(4)}` });
+    }
+  }
+  // One-to-one sessions: a few per expert, past and coming. Kavya's Zoom is not connected in Cal.com: no video link.
+  const ones = [
+    ['CW-E-101', 'prenatal-yoga', 'Private Yoga Session', 7, 'https://zoom.us/j/8555', { private: true }],
+    ['CW-E-103', 'lactation', 'Lactation Consultation', 1, 'https://meet.google.com/kqp-wxyz-', {}],
+    ['CW-E-103', 'lactation', 'Lactation Consultation', 4, 'https://meet.google.com/tuv-abcd-', {}],
+    ['CW-E-104', 'mental-wellness', 'Mental Wellness Session', 4, 'https://app.cal.com/booking/kv', {}],
+    ['CW-E-104', 'mental-wellness', 'Mental Wellness Session', 9, 'https://app.cal.com/booking/kv', {}],
+    ['CW-E-105', 'birth-prep', 'Birth Preparation', 2, 'https://meet.google.com/hij-klmn-', {}],
+  ];
+  const times = [['11:30', '12:15'], ['15:00', '15:45'], ['16:30', '17:15']];
+  for (const [k, [pro, svc, title, cust, link, extra]] of ones.entries()) {
+    for (const [j, day] of [-9, -5, -2, 0, 3, 8].entries()) {
+      const date = addDays(now.date, day + k % 2);
+      const [start, end] = day === 0 ? ['00:30', '01:15'] : times[(k + j) % 3];
+      await add(pro, svc, title, date, start, end, (cust + j) % names.length, { ...extra, seq: j + 1, of: 6, meetUrl: `${link}${j}` });
+    }
+  }
+  // Dashboard access: everyone with an email except Kavya, who the owner has not added yet.
+  for (const id of ['CW-E-101', 'CW-E-102', 'CW-E-103', 'CW-E-105']) {
+    await admin.query('INSERT INTO xd_access (pro_id, enabled, perms, token_ver, updated_by, updated_at) VALUES (?,1,?,0,?,?)', [id, JSON.stringify(defaultPerms()), 'demo', Date.now()]);
+  }
+  await admin.end();
+  await close();
+  if (!quiet) console.log(`Demo data ready in ${database}: ${experts.length} experts, ${names.length} clients, ${n} sessions.`);
+}
+
+if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}` || import.meta.url === `file://${process.argv[1]}`) {
+  makeDemo().catch((e) => { console.error(e.message); process.exit(1); });
+}

@@ -1,0 +1,21 @@
+{
+  "name": "cradlewell-experts-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Cradlewell experts dashboard: each expert's classes, 1-to-1 sessions, attendance and clients. Reads the Cradlewell app's MySQL database.",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "demo-db": "node scripts/demo-db.mjs",
+    "test": "node --test tests/",
+    "test:e2e": "node scripts/e2e.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "mysql2": "^3.26.1",
+    "nodemailer": "^10.6.8"
+  }
+}
