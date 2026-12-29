@@ -21,6 +21,7 @@ import { db } from './db.mjs';
 import { env } from './env.mjs';
 import { nowIST, addDays } from '../lib/time.mjs';
 import { meetingOf, matchPeople, minutesNeeded } from '../lib/autoatt.mjs';
+import { json } from '../lib/util.mjs';
 import { oauthReady, liveConnections, tokenFor, MEET_SCOPE } from './connect.mjs';
 
 export const APPS = { zoom: 'Zoom', meet: 'Google Meet' };
@@ -147,7 +148,6 @@ async function meetJoined(code, from, to, token) {
 }
 
 // --- the check, every few minutes -----------------------------------------------------------------------------
-const parse = (d) => (typeof d === 'string' ? JSON.parse(d) : d ?? {});
 const at = (date, time) => Date.parse(`${date}T${time}:00+05:30`);
 
 // The meetings that ended in the last 2 days and are due a look: one per group class (everyone booked into it) or
@@ -166,7 +166,7 @@ async function due(now, on) {
   const meetings = new Map();
   for (const r of rows) {
     if (now < at(r.date, r.end) + WAIT) continue;
-    const data = parse(r.data);
+    const data = json(r.data);
     const mkey = data.group === true ? `g|${r.service_id}|${r.date}|${r.start}` : `s|${r.id}`;
     const k = `${r.pro_id}|${mkey}`;
     if (!meetings.has(k)) meetings.set(k, { proId: r.pro_id, mkey, meeting: null, from: at(r.date, r.start) - 60 * 60e3, to: at(r.date, r.end), host: { name: r.pro_name, email: r.pro_email }, booked: [], prev: prev.get(k) });

@@ -8,10 +8,9 @@ import { env } from './env.mjs';
 import { nowIST, addDays } from '../lib/time.mjs';
 import { meetingLink } from '../lib/sessions.mjs';
 import { joinToken, readJoinToken, joinWindow } from '../lib/join.mjs';
+import { fail, json } from '../lib/util.mjs';
 
-const fail = (status, message) => Object.assign(new Error(message), { status, expose: true });
 const secret = () => process.env.XD_SECRET;
-const parse = (d) => (typeof d === 'string' ? (() => { try { return JSON.parse(d); } catch { return {}; } })() : d ?? {});
 
 async function sessionOf(token) {
   const id = readJoinToken(secret(), token);
@@ -37,7 +36,7 @@ export async function join(token, now = nowIST()) {
   const w = joinWindow(s, now);
   if (w === 'early') throw fail(400, 'You can join from 5 minutes before the session starts.');
   if (w === 'over') throw fail(400, 'This session has ended.');
-  const link = meetingLink(parse(s.data).meetUrl);
+  const link = meetingLink(json(s.data).meetUrl);
   if (!link.ok) throw fail(503, 'The meeting link is not ready yet. Please try again in a few minutes, or ask the Cradlewell team.');
   const at = Date.now();
   await db().query(`INSERT INTO xd_joins (session_id, email, first_at, last_at, clicks) VALUES (?,?,?,?,1)

@@ -61,13 +61,89 @@ function useHash() {
   return [hash, (k) => { location.hash = k; }];
 }
 
+// ---------- session reminders (browser notifications) ----------
+// The server sends them 10 minutes before each online session (server/push.mjs); public/sw.js shows them, even when the
+// dashboard is closed. iPhones: only when the dashboard was added to the home screen.
+const pushCan = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && isSecureContext;
+const swReg = () => navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready);
+const keyBytes = (k) => Uint8Array.from(atob(k.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+async function pushSubscribe() {
+  const { key } = await api('/api/expert/push/key');
+  if (!key) throw new Error('Reminders are not available right now.');
+  const reg = await swReg();
+  let sub = await reg.pushManager.getSubscription();
+  // Made with another key (the server's key changed): made again.
+  if (sub && sub.options?.applicationServerKey && btoa(String.fromCharCode(...new Uint8Array(sub.options.applicationServerKey))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') !== key) { await sub.unsubscribe(); sub = null; }
+  // Some browsers never answer (no connection to their push service): said so after 20 seconds.
+  sub ??= await Promise.race([reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }),
+    new Promise((_, no) => setTimeout(() => no(new Error('This browser did not answer. Try again, or use Chrome, Edge or Firefox.')), 20e3))]);
+  await api('/api/expert/push/subscribe', sub.toJSON());
+}
+// Signing out: this browser stops getting this expert's reminders.
+async function pushOff() {
+  try {
+    if (!pushCan()) return;
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = await reg?.pushManager.getSubscription();
+    if (!sub) return;
+    await api('/api/expert/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {});
+    await sub.unsubscribe();
+  } catch { /* signed out anyway */ }
+}
+// 'none' (this browser cannot), 'off' (not turned on yet), 'on', 'blocked' (the expert said Block). Already allowed:
+// subscribed again on each visit, so the server always has this browser.
+function useReminders() {
+  const [state, setState] = useState(() => (!pushCan() ? 'none' : Notification.permission === 'denied' ? 'blocked' : 'off'));
+  useEffect(() => {
+    if (!pushCan() || Notification.permission !== 'granted') return;
+    pushSubscribe().then(() => setState('on'), () => setState('off'));
+  }, []);
+  const [busy, setBusy] = useState(false);
+  const turnOn = async () => {
+    setBusy(true);
+    try {
+      const p = await Notification.requestPermission();
+      if (p !== 'granted') { setState(p === 'denied' ? 'blocked' : 'off'); return; }
+      await pushSubscribe();
+      setState('on');
+      toast('Reminders are on. You will get one 10 minutes before each session.');
+    } catch (e) { toast(e.message || 'Could not turn reminders on in this browser.', true); }
+    finally { setBusy(false); }
+  };
+  return { state, turnOn, busy };
+}
+const BELL = html`<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8" /><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0" /></svg>`;
+const RemindCard = ({ turnOn, busy }) => html`<div class="remind" role="region" aria-label="Session reminders">
+  <span class="bell">${BELL}</span>
+  <div class="grow"><b>Get a reminder before each session</b><span>A notification 10 minutes before it starts, with the Join link.</span></div>
+  <button class="btn" disabled=${busy} onClick=${turnOn}>${busy ? 'Turning on…' : 'Turn on'}</button>
+</div>`;
+
+// The bar at the top of the open dashboard: a session starting in the next 10 minutes (checked every 20 seconds).
+const istNow = () => { const d = new Date(Date.now() + 330 * 60e3).toISOString(); return { date: d.slice(0, 10), time: d.slice(11, 16) }; };
+const minsTo = (date, time, now) => (Date.parse(`${date}T${time}:00Z`) - Date.parse(`${now.date}T${now.time}:00Z`)) / 60e3;
+function SoonBar({ sessions }) {
+  const [now, setNow] = useState(istNow);
+  useEffect(() => { const t = setInterval(() => setNow(istNow()), 20e3); return () => clearInterval(t); }, []);
+  const soon = (sessions ?? []).filter((x) => !x.ended && x.date === now.date && minsTo(x.date, x.start, now) >= 0 && minsTo(x.date, x.start, now) <= 10)
+    .sort((a, b) => a.start.localeCompare(b.start))[0];
+  if (!soon) return null;
+  const m = Math.round(minsTo(soon.date, soon.start, now));
+  const who = soon.kind === 'group' ? `Group class · ${fmtTime(soon.start)} · ${soon.booked} booked` : `1-to-1 with ${soon.who} · ${fmtTime(soon.start)}`;
+  return html`<div class="soon" role="status">
+    <span class="bell">${BELL}</span>
+    <div class="grow"><b>${soon.title} ${m < 1 ? 'starts now' : `starts in ${m} minute${m === 1 ? '' : 's'}`}</b><span>${who}</span></div>
+    ${soon.link?.ok ? html`<a class="btn" href=${soon.link.url} target="_blank" rel="noopener noreferrer">Join</a>` : html`<span class="nolink">No meeting link yet</span>`}
+  </div>`;
+}
+
 // ---------- app ----------
 function App() {
   const [me, setMe] = useState(undefined); // undefined: loading; null: signed out
   const [hash] = useHash();
   const load = useCallback(() => api('/api/me').then(setMe, () => setMe(null)), []);
   useEffect(() => { load(); }, []);
-  const signOut = async () => { try { await api('/api/auth/logout', {}); } catch { /* signed out anyway */ } location.hash = ''; setMe(null); };
+  const signOut = async () => { if (me?.role === 'expert') await pushOff(); try { await api('/api/auth/logout', {}); } catch { /* signed out anyway */ } location.hash = ''; setMe(null); };
   let body;
   if (hash.startsWith('reset=')) body = html`<${ResetPassword} token=${hash.slice(6)} />`;
   else if (me === undefined) body = html`<div class="center"><p class="muted">Loading…</p></div>`;
@@ -197,16 +273,22 @@ function ChangePassword({ onDone, onClose }) {
 }
 
 // ---------- layout ----------
+// "Yoga Instructor" → "Yoga dashboard": the sidebar names the expert's field.
+const FIELDS = { psychologist: 'Psychology', nutritionist: 'Nutrition', 'newborn nurse': 'Newborn care', 'care coordinator': 'Care' };
+const dashLine = (designation) => {
+  const d = String(designation ?? '').trim();
+  const field = FIELDS[d.toLowerCase()] ?? d.replace(/\s+(instructor|consultant|educator|coordinator|therapist|coach|specialist|expert|trainer)$/i, '');
+  return field ? `${field} dashboard` : 'Experts dashboard';
+};
 const initials = (name) => String(name ?? '').replace(/\./g, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
 const Ico = ({ d }) => html`<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const ICONS = {
-  user: html`<circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" />`,
   lock: html`<rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /><path d="M12 15v2" />`,
   out: html`<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 17l-5-5 5-5" /><path d="M5 12h11" />`,
   up: html`<path d="M7 14l5-5 5 5" />`,
 };
 
-// The person at the bottom of the sidebar: name and what they do. Click: My Profile, Change password, Sign out.
+// The person at the bottom of the sidebar: name and what they do. Click: Change password, Sign out.
 function Me({ me, onPick }) {
   const [open, setOpen] = useState(false);
   const ref = useRef();
@@ -221,7 +303,6 @@ function Me({ me, onPick }) {
   return html`<div class="me" ref=${ref}>
     ${open && html`<div class="memenu" role="menu" aria-label="Your account">
       <div class="mehead"><span class="av">${initials(me.name)}</span><div><b>${me.name}</b><span>${me.designation}</span><span>${me.email}</span></div></div>
-      <button role="menuitem" onClick=${() => pick('profile')}><${Ico} d=${ICONS.user} />My Profile</button>
       <button role="menuitem" onClick=${() => pick('password')}><${Ico} d=${ICONS.lock} />Change Password</button>
       <hr />
       <button role="menuitem" class="bad" onClick=${() => pick('out')}><${Ico} d=${ICONS.out} />Sign Out</button>
@@ -234,31 +315,11 @@ function Me({ me, onPick }) {
   </div>`;
 }
 
-// My Profile: what the Cradlewell team has for them (read only).
-function Profile({ me, onClose }) {
-  const ref = useRef();
-  useEffect(() => { ref.current.showModal(); }, []);
-  const p = me.profile;
-  const rows = [['Name', me.name], ['Role', me.designation], ['Email', me.email]];
-  if (p) {
-    const kinds = [p.teaches?.group && 'Group classes', p.teaches?.one && '1-to-1 sessions'].filter(Boolean).join(' and ');
-    if (kinds) rows.push(['Teaches', kinds]);
-    rows.push(['Meetings on', p.meeting], ['Bookings', p.calUrl ? html`<a href=${p.calUrl} target="_blank" rel="noopener noreferrer">${p.calUrl.replace(/^https:\/\//, '')}</a>` : 'Cradlewell calendar']);
-  }
-  return html`<dialog class="ask profile" ref=${ref} aria-labelledby="pf-t" onCancel=${(e) => { e.preventDefault(); onClose(); }}>
-    <div class="mehead big"><span class="av">${initials(me.name)}</span><div><h2 id="pf-t">${me.name}</h2><span>${me.designation}</span></div></div>
-    <dl class="pf">${rows.map(([k, v]) => html`<dt>${k}</dt><dd>${v || '—'}</dd>`)}</dl>
-    ${p && html`<p class="muted">To change these details, ask the Cradlewell team.</p>`}
-    <div class="row end"><button class="btn2" onClick=${onClose}>Close</button></div>
-  </dialog>`;
-}
-
 function Shell({ me, line, nav, page, go, title, signOut, children }) {
   const [asking, setAsking] = useState(false);
   const [changing, setChanging] = useState(false);
-  const [profile, setProfile] = useState(false);
   const [dflt, setDflt] = useState(!!me.defaultPassword);
-  const onPick = (k) => (k === 'profile' ? setProfile(true) : k === 'password' ? setChanging(true) : setAsking(true));
+  const onPick = (k) => (k === 'password' ? setChanging(true) : setAsking(true));
   return html`<div class="shell">
     <aside class="side">
       <${Brand} line=${line} />
@@ -279,7 +340,6 @@ function Shell({ me, line, nav, page, go, title, signOut, children }) {
     </main>
     ${asking && html`<${Ask} title="Sign out?" text="To sign in again you will need your email and password." no="Stay signed in" yes="Sign out" onYes=${signOut} onNo=${() => setAsking(false)} />`}
     ${changing && html`<${ChangePassword} onDone=${() => { setChanging(false); setDflt(false); }} onClose=${() => setChanging(false)} />`}
-    ${profile && html`<${Profile} me=${me} onClose=${() => setProfile(false)} />`}
   </div>`;
 }
 
@@ -330,6 +390,7 @@ const TITLES = {
 
 function Expert({ me, signOut }) {
   const [data, setData] = useState(null);
+  const reminders = useReminders();
   const [err, setErr] = useState('');
   const reload = useCallback(() => api('/api/expert').then((d) => { setData(d); setErr(''); }, (x) => setErr(x.message)), []);
   useEffect(() => {
@@ -350,18 +411,21 @@ function Expert({ me, signOut }) {
   const [hash, go] = useHash();
   const nav = data?.nav ?? me.nav ?? [];
   const pages = nav.flatMap((t) => (t.subs.length ? t.subs.map((s) => s.key) : [t.key]));
-  const page = pages.includes(hash) ? hash : pages[0];
+  // #overview/present and so on: a card of the Overview opened on its own screen.
+  const [base, sub] = hash.split('/');
+  const page = pages.includes(base) ? base : pages[0];
+  const card = page === 'overview' && sub in LIST_TITLE ? sub : null;
   const tab = nav.find((t) => t.subs.some((s) => s.key === page));
-  const title = page ? TITLES[page] : 'Welcome';
+  const title = card ? LIST_TITLE[card] : page ? TITLES[page] : 'Welcome';
   // The From / To dates of Upcoming and Completed, in the bar next to the sub-tabs. Another page: no dates.
   const [range, setRange] = useState({ from: '', to: '' });
   useEffect(() => { setRange({ from: '', to: '' }); }, [page]);
-  const shell = (children) => html`<${Shell} me=${me} line="Experts dashboard" nav=${nav} page=${page} go=${go} title=${title} signOut=${signOut}>${children}</${Shell}>`;
+  const shell = (children) => html`<${Shell} me=${me} line=${dashLine(me.designation)} nav=${nav} page=${page} go=${go} title=${title} signOut=${signOut}>${children}</${Shell}>`;
   if (!data) return shell(err ? html`<p class="err" role="alert">${err}</p>` : html`<p class="muted">Loading…</p>`);
   if (!page) return shell(html`<p class="empty">You have no group classes or 1-to-1 sessions in the admin dashboard yet.</p>`);
   const today = data.now.date;
   let body = null;
-  if (page === 'overview') body = html`<${Overview} data=${data} go=${go} pages=${pages} reload=${reload} />`;
+  if (page === 'overview') body = card && cardsFor(nav).some(([k]) => k === card) ? html`<${CardScreen} key=${card} data=${data} card=${card} go=${go} />` : html`<${Overview} data=${data} go=${go} reload=${reload} />`;
   else if (page === 'group.today') body = html`<${ClassList} list=${data.groupToday} today=${today} reload=${reload} empty="No more group classes today." />`;
   // Upcoming and Completed have a date filter. The server sends 60 days ahead and 60 days back, so the calendar
   // offers just those days.
@@ -381,35 +445,132 @@ function Expert({ me, signOut }) {
   else if (page === 'times') body = html`<${Times} />`;
   else if (page === 'clients.one') body = html`<${Clients} key=${page} list=${data.clientsOne} today=${today} reload=${reload} what="1-to-1 sessions" tabs=${html`<${SubTabs} tab=${tab} page=${page} go=${go} />`} />`;
   return shell(html`
+    <${SoonBar} sessions=${data.overview?.sessions} />
     ${!page.startsWith('clients.') && page !== 'times' && html`<div class="toolbar">
       <${SubTabs} tab=${tab} page=${page} go=${go} />
       ${dated && html`<${Dates} ...${bounds} from=${from} to=${to} set=${setRange} shown=${list.length} total=${all.length} />`}
     </div>`}
     ${err && html`<p class="err" role="alert">${err}</p>`}
+    ${page === 'overview' && !card && reminders.state === 'off' && html`<${RemindCard} turnOn=${reminders.turnOn} busy=${reminders.busy} />`}
     ${body}`);
 }
 
-function Overview({ data, go, pages, reload }) {
-  const o = data.overview, today = data.now.date;
-  const todayTiles = [[o.groupToday, 'Group classes'], [o.oneToday, '1-to-1 sessions'], [o.peopleToday, 'People booked']];
-  const todoTiles = [
-    [o.toMark, 'Still to mark', 'Last 14 days'],
-    [o.absent, 'Absent', 'Last 14 days'],
-    [o.noLink, 'No meeting link', 'Upcoming bookings'],
-  ];
-  const done = pages.find((p) => p.endsWith('.completed'));
-  const tile = ([n, label, note], alert) => html`<div class="card tile"><span class="muted">${label}</span><b class=${alert && n > 0 ? 'alert' : ''}>${n}</b>${note && html`<span class="muted small">${note}</span>`}</div>`;
+// The Overview: Today, This week (Monday to Sunday), This month or dates picked. Six counts (each opens its own
+// screen), then every class and session in that time. The server sends 60 days back and 60 ahead.
+const PERIODS = [['today', 'Today'], ['week', 'This week'], ['month', 'This month'], ['custom', 'Custom range']];
+const dow = (d) => new Date(`${d}T00:00:00Z`).getUTCDay();
+const monthEnd = (d) => { const x = new Date(`${d.slice(0, 8)}01T00:00:00Z`); x.setUTCMonth(x.getUTCMonth() + 1); x.setUTCDate(0); return x.toISOString().slice(0, 10); };
+function periodOf(kind, today, custom) {
+  if (kind === 'week') { const from = addDays(today, -((dow(today) + 6) % 7)); return { from, to: addDays(from, 6) }; }
+  if (kind === 'month') return { from: `${today.slice(0, 8)}01`, to: monthEnd(today) };
+  if (kind === 'custom') return { from: custom.from || addDays(today, -60), to: custom.to || addDays(today, 60) };
+  return { from: today, to: today };
+}
+const shortDate = (d) => { const x = new Date(`${d}T00:00:00Z`); return `${x.getUTCDate()} ${MONTHS[x.getUTCMonth()]}`; };
+const longDate = (d) => `${shortDate(d)} ${d.slice(0, 4)}`;
+const batchOf = (t) => { const h = Number(String(t).slice(0, 2)); return h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : 'Evening'; };
+const STAT_ICONS = {
+  group: html`<circle cx="9" cy="8" r="3" /><path d="M3 19c.8-3 3.2-4.5 6-4.5s5.2 1.5 6 4.5" /><circle cx="17" cy="9" r="2.5" /><path d="M16.5 14.5c2.2.2 3.8 1.6 4.5 4" />`,
+  one: html`<rect x="3" y="6" width="13" height="12" rx="2.5" /><path d="M16 10.5l5-3v9l-5-3" />`,
+  booked: html`<rect x="4" y="5" width="16" height="16" rx="2.5" /><path d="M8 3v4M16 3v4" /><circle cx="12" cy="12" r="2.2" /><path d="M8.5 18c.6-1.8 2-2.8 3.5-2.8s2.9 1 3.5 2.8" />`,
+  done: html`<circle cx="12" cy="12" r="8.5" /><path d="M8.5 12.2l2.4 2.4 4.6-4.8" />`,
+  present: html`<circle cx="10" cy="8" r="3.5" /><path d="M3.5 20c.8-3.6 3.4-5.5 6.5-5.5 1.3 0 2.5.3 3.5.9" /><path d="M15 18l2 2 4-4.5" />`,
+  absent: html`<circle cx="10" cy="8" r="3.5" /><path d="M3.5 20c.8-3.6 3.4-5.5 6.5-5.5 1.3 0 2.5.3 3.5.9" /><path d="M16 15.5l4 4M20 15.5l-4 4" />`,
+  cal: html`<rect x="4" y="5" width="16" height="16" rx="2.5" /><path d="M8 3v4M16 3v4M4 10h16" />`,
+};
+const StatIcon = ({ name, size = 22 }) => html`<span class=${`sico ${name}`}><svg viewBox="0 0 24 24" width=${size} height=${size} aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${STAT_ICONS[name]}</svg></span>`;
+
+// The Overview's cards. Clicking one opens its own screen (#overview/<key>): the sessions of that kind, or (Present,
+// Absent) each person marked so.
+const CARDS = [
+  ['group', 'Group classes', (l) => l.filter((x) => x.kind === 'group').length],
+  ['one', '1-to-1 sessions', (l) => l.filter((x) => x.kind === 'one').length],
+  ['booked', 'Client bookings', (l) => l.reduce((n, x) => n + x.booked, 0)],
+  ['done', 'Completed sessions', (l) => l.filter((x) => x.ended).length],
+  ['present', 'Present', (l) => l.reduce((n, x) => n + (x.present ?? 0), 0)],
+  ['absent', 'Absent', (l) => l.reduce((n, x) => n + (x.absent ?? 0), 0)],
+];
+// The cards for what the expert teaches: no Group classes card without the Group classes tab, and so on.
+const cardsFor = (nav) => CARDS.filter(([k]) => (k !== 'group' && k !== 'one') || (nav ?? []).some((t) => t.key === k));
+const LIST_TITLE = { group: 'Group classes', one: '1-to-1 sessions', booked: 'Client bookings', done: 'Completed sessions', present: 'Present', absent: 'Absent' };
+
+// The period (Today, This week, This month, Custom range), the same on the Overview and a card's screen, kept for
+// this tab of the browser.
+const keep = (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
+const kept = (k, v) => { try { return JSON.parse(sessionStorage.getItem(k)) ?? v; } catch { return v; } };
+function usePeriod(today) {
+  const [kind, setKind] = useState(() => { const k = kept('xd.period2', 'today'); return PERIODS.some(([p]) => p === k) ? k : 'today'; });
+  const [custom, setCustom] = useState(() => kept('xd.custom', { from: '', to: '' }));
+  const pick = (k) => { setKind(k); keep('xd.period2', k); };
+  const setDates = (c) => { setCustom(c); keep('xd.custom', c); };
+  const { from, to } = periodOf(kind, today, custom);
+  const words = kind === 'today' ? 'today' : kind === 'week' ? 'this week' : kind === 'month' ? 'this month' : 'on these dates';
+  const bar = html`<div class="periods">
+    <div class="ptabs" role="group" aria-label="Period">${PERIODS.map(([k, label]) => html`<button class=${k === kind ? 'on' : ''} aria-pressed=${k === kind} onClick=${() => pick(k)}>${label}</button>`)}</div>
+    ${kind === 'custom' ? html`<div class="filters" role="group" aria-label="Dates">
+        <label class="datein">From<input class="in" type="date" min=${addDays(today, -60)} max=${custom.to || addDays(today, 60)} value=${custom.from} onInput=${(e) => setDates({ ...custom, from: e.target.value })} /></label>
+        <label class="datein">To<input class="in" type="date" min=${custom.from || addDays(today, -60)} max=${addDays(today, 60)} value=${custom.to} onInput=${(e) => setDates({ ...custom, to: e.target.value })} /></label>
+      </div>`
+      : html`<p class="pdate"><${StatIcon} name="cal" size=${16} />${from === to ? longDate(from) : `${shortDate(from)} – ${longDate(to)}`}</p>`}
+  </div>`;
+  return { from, to, words, bar };
+}
+
+// Rows of sessions, or with person set (the Present and Absent screens) one row per person.
+function SessionRows({ list, today, nowT, person, reset }) {
+  const { rows, bar } = usePager(list, reset);
+  const status = (x) => (person ? html`<span class=${`chip ${person === 'present' ? 'green' : 'red'}`}>${person === 'present' ? 'Present' : 'Absent'}</span>`
+    : x.ended ? html`<span class="chip green">Completed</span>`
+      : x.date === today && x.start <= nowT ? html`<span class="chip live">Live now</span>` : html`<span class="chip grey">Upcoming</span>`);
+  const sub = (x) => {
+    if (person) return `${x.title}${x.kind === 'group' ? ` · ${batchOf(x.start)} batch` : ''}`;
+    const base = x.kind === 'group' ? `${batchOf(x.start)} batch · ${x.booked} ${x.booked === 1 ? 'booking' : 'bookings'}` : `1-to-1 with ${x.who}`;
+    return base + (x.ended && (x.present || x.absent) ? ` · ${x.present} present · ${x.absent} absent` : '');
+  };
+  return html`<div class="card slist">${rows.map((x) => html`<div class="srow">
+      <${StatIcon} name=${x.kind === 'group' ? 'group' : 'one'} />
+      <div class="grow">
+        <b>${person ? x.person : x.title}</b>
+        <div class="muted">${sub(x)}</div>
+        <div class="muted">${shortDate(x.date)} · ${fmtTime(x.start)}</div>
+        ${!person && !x.ended && x.date === today && html`<div class="slink"><${LinkButtons} link=${x.link} ended=${x.ended} /></div>`}
+      </div>
+      ${status(x)}
+    </div>`)}</div>${bar}`;
+}
+
+function Overview({ data, go, reload }) {
+  const today = data.now.date, all = data.overview?.sessions ?? [];
+  const { from, to, words, bar } = usePeriod(today);
+  const list = all.filter((x) => x.date >= from && x.date <= to);
   return html`
-    <h2 class="h2">Today</h2>
-    <div class="tiles">${todayTiles.map((x) => tile(x, false))}</div>
-    <div class="row"><h2 class="h2 grow">To do</h2>${o.toMark > 0 && done && html`<button class="btn2" onClick=${() => go(done)}>Mark attendance</button>`}</div>
-    <div class="tiles">${todoTiles.map((x) => tile(x, true))}</div>
-    <h2 class="h2">Coming up</h2>
-    ${!o.next.length && html`<p class="empty">Nothing coming up in the next 60 days.</p>`}
-    <div class="stack">${o.next.map((x) => html`<div class="card item timed"><${Slot} x=${x} today=${today} /><div class="body row">
-      <div class="grow"><b>${x.title}</b><div class="muted">${x.ended ? 'Ended · ' : ''}${x.kind === 'one' ? `1-to-1 with ${x.who}` : `Group class · ${x.who}`}</div></div>
-      <${LinkButtons} link=${x.link} ended=${x.ended} /></div></div>`)}</div>
+    ${bar}
+    <div class=${`ocards n${cardsFor(data.nav).length}`}>${cardsFor(data.nav).map(([k, label, count]) => html`<button class="card stat" onClick=${() => go(`overview/${k}`)}><${StatIcon} name=${k} /><span>${label}</span><b>${count(list)}</b></button>`)}</div>
+    <div class="row"><h2 class="h2 grow">Your sessions</h2><span class="muted">${list.length} ${list.length === 1 ? 'session' : 'sessions'}</span></div>
+    ${list.length ? html`<${SessionRows} list=${list} today=${today} nowT=${data.now.time} reset=${`${from}|${to}`} />` : html`<p class="empty">No sessions ${words}.</p>`}
     <${Connections} conns=${data.connections} me=${data.me} reload=${reload} />`;
+}
+
+// One card of the Overview on its own screen, for the same period (which can be changed here too).
+function CardScreen({ data, card, go }) {
+  useEffect(() => { scrollTo({ top: 0 }); }, []); // a new screen starts at the top
+  const today = data.now.date, all = data.overview?.sessions ?? [];
+  const { from, to, words, bar } = usePeriod(today);
+  const inPeriod = all.filter((x) => x.date >= from && x.date <= to);
+  const person = card === 'present' || card === 'absent' ? card : null;
+  const list = person
+    ? inPeriod.flatMap((x) => (x.people ?? []).filter((p) => p.att === card).map((p) => ({ ...x, person: p.name })))
+    : card === 'group' || card === 'one' ? inPeriod.filter((x) => x.kind === card)
+      : card === 'done' ? inPeriod.filter((x) => x.ended) : inPeriod;
+  const count = CARDS.find(([k]) => k === card)[2](inPeriod);
+  const noun = person ? (list.length === 1 ? 'person' : 'people') : list.length === 1 ? 'session' : 'sessions';
+  return html`
+    <button class="back" onClick=${() => go('overview')}>‹ Overview</button>
+    ${bar}
+    <div class="row"><${StatIcon} name=${card} /><div class="grow"><b class="cnum">${count}</b><span class="muted"> ${LIST_TITLE[card].toLowerCase()} ${words}</span></div>
+      ${card === 'booked' && html`<span class="muted">${list.length} ${noun}</span>`}</div>
+    ${list.length ? html`<${SessionRows} list=${list} today=${today} nowT=${data.now.time} person=${person} reset=${`${from}|${to}`} />`
+      : html`<p class="empty">${person ? `No one marked ${card} ${words}.` : `No ${LIST_TITLE[card].toLowerCase()} ${words}.`}</p>`}`;
 }
 
 const CONNECTED = {
@@ -556,7 +717,6 @@ function useWeekEdit(hours, setHours, onChange = () => {}) {
 
 const weekCard = (rows, sub) => html`<section class="card wk" aria-labelledby="wk-h">
   <header class="wkhead"><h2 id="wk-h">Weekly hours</h2><p class="muted">${sub}</p></header>${rows}</section>`;
-const zoneBox = (tz) => html`<div class="lab">Timezone<div class="in ro">${tz || 'Asia/Kolkata'}</div></div>`;
 
 // Cal.com date overrides, edited with the week and saved with it: a date unavailable, or its own hours.
 function CalOverrides({ list, setList, today }) {
@@ -625,9 +785,9 @@ function Times() {
   // On Cal.com without a key (the owner adds each expert's key): the hours their free times show, read only.
   if (t.calendar === 'cal' && !t.editable) {
     return html`<div class="wkbar"><span class="muted">From your Cal.com account</span><a class="btn2" href="https://app.cal.com/availability" target="_blank" rel="noopener noreferrer">Edit in Cal.com</a></div>
-      <div class="wkpage"><div class="stack">
+      <div class="wkpage one"><div class="stack">
         ${weekCard(t.error ? html`<p class="err wkpad" role="alert">${t.error}</p>` : html`<${WeekRows} hours=${t.hours} />`, 'The times you are available each day')}
-      </div><aside class="wkside">${zoneBox()}</aside></div>`;
+      </div></div>`;
   }
 
   // On Cal.com with a key: their Cal.com schedule, changed here and saved to Cal.com.
@@ -635,15 +795,14 @@ function Times() {
     const dirty = !sameHours(hours, t.hours) || JSON.stringify(ovs) !== JSON.stringify(t.overrides) || len !== (t.event?.length ?? null);
     const save = () => run(() => api('/api/expert/times', { hours, overrides: ovs, ...(len && { length: len }) }), 'Saved to Cal.com. Families can book you in these hours.');
     const lengths = [...new Set([...CAL_LENGTHS, ...(t.event?.length ? [t.event.length] : [])])].sort((a, b) => a - b);
-    return html`${saveBar(dirty, save, () => { setHours(t.hours); setOvs(t.overrides); setLen(t.event?.length ?? null); setClash(null); }, t.schedule?.name ? `Cal.com schedule: ${t.schedule.name}` : '')}
+    return html`${saveBar(dirty, save, () => { setHours(t.hours); setOvs(t.overrides); setLen(t.event?.length ?? null); setClash(null); }, '')}
       ${clashList}
-      <div class="wkpage"><div class="stack">
+      <div class=${`wkpage${len ? '' : ' one'}`}><div class="stack">
         ${weekCard(html`<${WeekRows} hours=${hours} edit=${edit} />`, 'Set the times you are available each day')}
         <${CalOverrides} list=${ovs} setList=${setOvs} today=${t.today} />
       </div>
-      <aside class="wkside">${zoneBox(t.schedule?.timeZone)}
-        ${len && html`<label class="lab">Session length
-          <select class="in" value=${len} onChange=${(e) => setLen(Number(e.target.value))}>${lengths.map((n) => html`<option value=${n}>${mins(n)}</option>`)}</select></label>`}</aside></div>`;
+      ${len && html`<aside class="wkside"><label class="lab">Session length
+          <select class="in" value=${len} onChange=${(e) => setLen(Number(e.target.value))}>${lengths.map((n) => html`<option value=${n}>${mins(n)}</option>`)}</select></label></aside>`}</div>`;
   }
 
   // The Cradlewell calendar: weekly hours become start times; date overrides are leave.
@@ -671,7 +830,7 @@ function Times() {
           </form>`}
         </section>
       </div>
-      <aside class="wkside">${zoneBox()}
+      <aside class="wkside">
         <label class="lab">Session length
           <select class="in" value=${step} onChange=${(e) => setStep(Number(e.target.value))}>${STEPS.map((n) => html`<option value=${n}>${n < 60 ? `${n} minutes` : n === 60 ? '1 hour' : `${n / 60} hours`}</option>`)}</select>
           <span class="muted small">Families can start a session every ${step} minutes within your hours.</span></label>

@@ -9,9 +9,10 @@ import { db } from './db.mjs';
 import { env } from './env.mjs';
 import { seal, unseal } from '../lib/seal.mjs';
 import { calWeekToHours, hoursToCalWeek, calOverridesOut, overridesToCal } from '../lib/hours.mjs';
+import { calLink } from '../lib/sessions.mjs';
+import { fail } from '../lib/util.mjs';
 
 const CAL_API = 'https://api.cal.com/v2';
-const fail = (status, message) => Object.assign(new Error(message), { status, expose: true });
 const secret = () => process.env.XD_SECRET;
 
 async function call(key, path, { method = 'GET', body, version } = {}) {
@@ -39,7 +40,6 @@ async function account(key) {
   return me;
 }
 
-const linkOf = (url) => { const m = /^https:\/\/(?:app\.)?cal\.com\/([^/?#]+)\/([^/?#]+)/i.exec(String(url ?? '').trim()); return m ? { username: m[1], slug: m[2] } : null; };
 const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 
 // The key to use for this expert: their own, else the Cradlewell one when it is for the same account. {key, own} or null.
@@ -47,36 +47,53 @@ async function keyFor(me) {
   const [[row]] = await db().query('SELECT key_enc FROM xd_calkeys WHERE pro_id = ?', [me.id]);
   const own = row && unseal(secret(), row.key_enc);
   if (own) return { key: own, own: true };
-  const shared = env('CAL_API_KEY').trim(), link = linkOf(me.expert.calUrl);
+  const shared = env('CAL_API_KEY').trim(), link = calLink(me.expert.calUrl);
   if (shared && link) {
     try { if (same((await account(shared)).username, link.username)) return { key: shared, own: false }; } catch { /* the shared key does not work: as if none */ }
   }
   return null;
 }
 
+// What My times last read from Cal.com, kept a few minutes so opening it again is instant: 'proId|link|key' ->
+// {at, r}. Saving always reads Cal.com again first (so the booked-session check sees the hours as they are), and a new
+// key or link is a new entry. fresh (the expert back from changing their hours in Cal.com) skips it.
+const schedCache = new Map();
+const SCHED_KEEP = 5 * 60e3;
+
 // The Cal.com schedule behind the expert's booking link, or {why: 'nokey' | 'link'}.
-async function scheduleOf(me) {
-  const link = linkOf(me.expert.calUrl);
+async function scheduleOf(me, { cached = false } = {}) {
+  const link = calLink(me.expert.calUrl);
   if (!link) return { why: 'link' };
   const k = await keyFor(me);
   if (!k) return { why: 'nokey' };
-  const acc = await account(k.key);
+  const ck = `${me.id}|${me.expert.calUrl}|${createHash('sha256').update(k.key).digest('hex')}`;
+  const hit = schedCache.get(ck);
+  if (cached && hit && Date.now() - hit.at < SCHED_KEEP) return hit.r;
+  // The account, the event and the schedules are asked for at the same time, not one after another.
+  const [acc, events, list] = await Promise.all([
+    account(k.key),
+    call(k.key, `/event-types?${new URLSearchParams({ username: link.username, eventSlug: link.slug })}`, { version: '2026-06-12' }),
+    call(k.key, '/schedules', { version: '2024-06-11' }),
+  ]);
   if (!same(acc?.username, link.username)) throw fail(400, `Your Cal.com key is for the account "${acc?.username}", but your booking link is on "${link.username}". Ask the Cradlewell team to add the key of that account.`);
-  const events = await call(k.key, `/event-types?${new URLSearchParams({ username: link.username, eventSlug: link.slug })}`, { version: '2026-06-12' });
   const ev = (Array.isArray(events) ? events : [events]).find((e) => e?.slug === link.slug);
   if (!ev) throw fail(502, `Cal.com has no event "${link.slug}" on your account. Ask the Cradlewell team to check your Cal.com link.`);
   const id = ev.scheduleId ?? acc.defaultScheduleId ?? (await call(k.key, '/schedules/default', { version: '2024-06-11' }))?.id;
-  const s = ((await call(k.key, '/schedules', { version: '2024-06-11' })) ?? []).find((x) => x.id === id);
+  const s = (list ?? []).find((x) => x.id === id);
   if (!s) throw fail(502, 'Could not find the Cal.com schedule your event uses.');
-  return { schedule: s, event: ev, key: k.key, own: k.own };
+  const r = { schedule: s, event: ev, key: k.key, own: k.own };
+  for (const [key, v] of schedCache) if (Date.now() - v.at >= SCHED_KEEP) schedCache.delete(key);
+  schedCache.set(ck, { at: Date.now(), r });
+  return r;
 }
+const forget = (me) => { for (const key of schedCache.keys()) if (key.startsWith(`${me.id}|`)) schedCache.delete(key); };
 
 // The event's session length, as My times shows it: {title, length (minutes), lengths (other lengths families may pick)}.
 const eventOut = (ev) => ({ title: ev.title ?? '', length: Number(ev.lengthInMinutes) || null, lengths: (ev.lengthInMinutesOptions ?? []).map(Number).filter(Boolean) });
 
 // For My times: {editable: true, schedule: {id, name, timeZone}, event, hours, overrides} or {editable: false, why}.
-export async function calHours(me) {
-  const r = await scheduleOf(me);
+export async function calHours(me, fresh = false) {
+  const r = await scheduleOf(me, { cached: !fresh });
   if (!r.schedule) return { editable: false, why: r.why };
   const s = r.schedule;
   return { editable: true, schedule: { id: s.id, name: s.name, timeZone: s.timeZone }, event: eventOut(r.event), hours: calWeekToHours(s.availability), overrides: calOverridesOut(s.overrides) };
@@ -88,6 +105,7 @@ export async function calHours(me) {
 // Sessions already booked keep their times; the new length is for bookings from now on.
 export async function saveCalHours(me, hours, overrides, check, length) {
   const r = await scheduleOf(me);
+  forget(me); // whatever happens next, My times reads Cal.com again
   if (!r.schedule) throw fail(400, 'The Cradlewell team has not added your Cal.com key yet. Change your hours in Cal.com.');
   const s = r.schedule;
   if (check) await check({ hours: calWeekToHours(s.availability), overrides: calOverridesOut(s.overrides), timeZone: s.timeZone });
@@ -106,7 +124,7 @@ export async function saveCalHours(me, hours, overrides, check, length) {
 export async function setCalKey(expert, rawKey) {
   const key = String(rawKey ?? '').trim();
   if (!/^cal_[A-Za-z0-9_]{8,200}$/.test(key)) throw fail(400, 'Paste the whole API key from Cal.com. It starts with cal_');
-  const link = linkOf(expert.calUrl);
+  const link = calLink(expert.calUrl);
   if (!link) throw fail(400, `${expert.name}'s Cal.com link in the admin dashboard is not a booking link. Fix it there first.`);
   const acc = await account(key);
   if (!same(acc?.username, link.username)) throw fail(400, `This key is for the Cal.com account "${acc?.username}", but ${expert.name}'s booking link is on "${link.username}". Use the key of that account.`);
@@ -115,6 +133,7 @@ export async function setCalKey(expert, rawKey) {
 }
 
 export async function removeCalKey(proId) {
+  forget({ id: proId });
   await db().query('DELETE FROM xd_calkeys WHERE pro_id = ?', [proId]);
 }
 

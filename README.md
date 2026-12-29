@@ -14,7 +14,7 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
 
 | Tab | Pages |
 |---|---|
-| Overview | today's numbers, what is coming up, what is still to mark |
+| Overview | Today, This week, This month or a custom range: group classes, 1-to-1 sessions, client bookings, completed sessions, present and absent. Each card opens its own screen listing just those (Present and Absent list each person) |
 | Group classes | Today · Upcoming · Completed |
 | 1-to-1 sessions | Today · Upcoming · Completed |
 | Clients | Group · 1-to-1 |
@@ -98,6 +98,7 @@ Tests: `npm test` (rules) and `npm run test:e2e` (the whole server against `crad
 | `OWNER_EMAILS` | owner addresses, comma separated |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | email for Forgot password links (same as the Cradlewell app) |
 | `XD_SECURE_COOKIE=1` | on the live server (behind HTTPS) |
+| `XD_BEHIND_PROXY=1` | behind nginx: the sign-in limits count each visitor by the address nginx passes on |
 | `XD_SECRET` | made by the server on first start; keep it secret |
 | `XD_PUBLIC_URL` | the dashboard's address, e.g. https://experts.cradlewell.com (Forgot password links point to it; Zoom and Google send experts back to it) |
 | `ZOOM_…`, `GOOGLE_…`, `XD_AUTO_DEMO` | optional: attendance from Zoom and Google Meet (below) |
@@ -129,6 +130,10 @@ GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_connections TO 'ex
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_links TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_busy TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_joins TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_reminders TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_push_subs TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_push_sent TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_push_key TO 'experts_dashboard'@'localhost';
 ```
 
 For the Cradlewell calendar (below), an existing install also needs the `professionals` UPDATE, `customers` UPDATE,
@@ -144,7 +149,9 @@ For attendance from Zoom and Google Meet, an existing install also needs the `xd
 Without them the dashboard works as before, attendance is just not filled in by itself, and experts see no Connect
 buttons (the server says so when it starts).
 
-For Join-link attendance, an existing install also needs the `xd_joins` line.
+For Join-link attendance, an existing install also needs the `xd_joins` line. For reminder emails to experts, the
+`xd_reminders` line (without it the server says reminders are off and everything else works). For browser
+notifications, the three `xd_push_` lines (the same: without them they are off).
 
 (MySQL lets you grant on these tables before they exist; the dashboard makes them.)
 
@@ -152,7 +159,31 @@ On its first start the server makes its tables: `xd_access` (experts the owner b
 `xd_changes`, `xd_passwords`, `xd_resets`, `xd_meetings` (meetings checked on Zoom or Google Meet), `xd_links` (meetings
 it made), `xd_busy` (times experts are busy in their Google Calendar), `xd_connections`
 (each expert's connected Zoom or Google account, its tokens encrypted with a key made from `XD_SECRET`), `xd_joins`
-(families who tapped their session's Join link, with the email they registered).
+(families who tapped their session's Join link, with the email they registered), `xd_reminders` (reminder emails sent),
+`xd_push_subs` (browsers experts turned reminders on in), `xd_push_sent` (browser notifications sent) and `xd_push_key`
+(the server's own key for them, the private half encrypted with a key made from `XD_SECRET`).
+
+## Reminder emails to experts
+
+Ten minutes before each online session, the expert gets an email with the session, who booked it and the meeting
+link (their own link, not the family's Join link). A group class is one email. It uses the same `SMTP_` settings as
+the Forgot password links; without them reminders are off. Only experts who may sign in get them.
+
+## Browser notifications to experts
+
+On the Overview, an expert clicks **Turn on** under "Get a reminder before each session" and allows notifications.
+Ten minutes before each online session, that browser then shows "Lactation Consultation starts in 10 minutes" with
+who booked it and a **Join** button that opens their meeting, even when the dashboard is closed (the browser itself
+must be running; on a phone, it wakes it like an app). While the dashboard is open, a bar at the top shows the same
+reminder. Signing out turns it off in that browser. Each browser is turned on separately (up to 10 per expert).
+
+- Works in Chrome, Edge and Firefox on computers and Android. On an iPhone, only after the expert adds the dashboard
+  to the home screen (Share → Add to Home Screen) and opens it from there.
+- Needs the live dashboard on HTTPS (as in "Put it live"); on your computer, http://localhost works.
+- Nothing to set up: the server makes its own key the first time. Changing `XD_SECRET` makes a new one, and experts
+  click Turn on again.
+- The push services of Google, Mozilla, Apple and Microsoft carry the message, encrypted so only that browser can read
+  it. The server only ever sends to those services.
 
 ## Attendance from the Join link
 

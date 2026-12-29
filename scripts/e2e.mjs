@@ -22,6 +22,7 @@ const { checkMeetings } = await import('../server/autoatt.mjs');
 const { syncLinks, syncBusy } = await import('../server/links.mjs');
 const { seal } = await import('../lib/seal.mjs');
 const { syncJoinLinks } = await import('../server/join.mjs');
+const { ipOf } = await import('../server/api.mjs');
 const { nowIST } = await import('../lib/time.mjs');
 setConnectionsOn((await connect()).connections);
 const srv = makeServer().listen(0);
@@ -112,7 +113,12 @@ try {
   check('upcoming group classes: a count, no names', view.groupUpcoming.every((c) => typeof c.booked === 'number' && !('people' in c)));
   check("today's classes: a count, no names", view.groupToday.every((c) => typeof c.booked === 'number' && !('people' in c)));
   check('today lists only what has not ended yet', [...view.groupToday, ...view.oneToday].every((x) => x.date === view.now.date && !x.ended));
-  check('coming up on the overview: nothing that has ended', view.overview.next.every((x) => !x.ended));
+  const ov = view.overview.sessions;
+  check('overview: classes and 1-to-1 sessions, oldest first', ov.some((x) => x.kind === 'group') && ov.some((x) => x.kind === 'one')
+    && ov.every((x, i) => !i || (ov[i - 1].date + ov[i - 1].start) <= (x.date + x.start)));
+  check('overview: a group class not ended yet is a count, no names', ov.filter((x) => x.kind === 'group' && !x.ended).every((x) => typeof x.booked === 'number' && !('who' in x) && !('people' in x)));
+  check('overview: ended ones list who came (name and mark only, no phone numbers)', ov.filter((x) => x.ended).every((x) => x.people?.length === x.booked
+    && x.people.every((p) => JSON.stringify(Object.keys(p)) === '["name","att"]')) && !JSON.stringify(ov).includes('phone'));
   const [[future]] = await db().query("SELECT id FROM sessions WHERE pro_id = 'CW-E-101' AND date > CURDATE() LIMIT 1");
   check('cannot mark a class that has not happened', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: future.id, status: 'present' } })).status === 400);
   const [[other]] = await db().query("SELECT id FROM sessions WHERE pro_id = 'CW-E-102' AND date < CURDATE() LIMIT 1");
@@ -127,7 +133,9 @@ try {
   view = (await call('/api/expert', { cookie: neha })).json;
   const c0 = view.groupCompleted[0];
   check('the class shows the marks', c0.people.find((p) => p.sessionId === done2.sessionId)?.att === 'absent' && c0.counts.present >= 1 && !('followup' in c0.people[0]));
-  check('the overview counts absences', view.overview.absent >= 1 && !('absentOpen' in view.overview));
+  check('overview: ended ones count as completed', view.overview.sessions.filter((x) => x.ended).length >= 2);
+  check('overview: present and absent counted per session', view.overview.sessions.some((x) => x.absent >= 1) && view.overview.sessions.some((x) => x.present >= 1)
+    && view.overview.sessions.every((x) => x.present + x.absent <= x.booked));
 
   // --- changing, cancelling and adding sessions ---
   const one = view.oneUpcoming[0];
@@ -144,6 +152,9 @@ try {
   }
   check('change refused: end before start', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '10:00', end: '09:00' } })).status === 400);
   check('change refused: not a date', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: '2026-02-31', start: '10:00', end: '11:00' } })).status === 400);
+  const past = addDays(view.now.date, -2);
+  check('change refused: into the past', /hour from now/.test((await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: past, start: '10:00', end: '11:00' } })).json?.error ?? ''));
+  check('add refused: in the past', /hour from now/.test((await call('/api/expert/session/add', { cookie: neha, body: { sessionId: one.id, date: past, start: '10:00', end: '11:00' } })).json?.error ?? ''));
   check('change refused: a link that is not https', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '10:00', end: '11:00', meetUrl: 'http://zoom.us/j/1' } })).status === 400);
   check('move a 1-to-1 session and change its link', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '10:00', end: '10:45', meetUrl: 'https://zoom.us/j/999' } })).json?.people === 1);
   const [[moved]] = await db().query('SELECT date, start, end, JSON_UNQUOTE(JSON_EXTRACT(data, "$.meetUrl")) AS url FROM sessions WHERE id = ?', [one.id]);
@@ -193,7 +204,8 @@ try {
   const kavya = await signIn('kavya@example.com');
   check('Kavya signs in without the owner giving access', !!kavya);
   const kme = (await call('/api/me', { cookie: kavya })).json;
-  check('Kavya (1-to-1 only) sees every tab', JSON.stringify(kme?.nav.map((t) => t.key)) === '["overview","group","one","clients","times"]');
+  check('Kavya (1-to-1 only) has no Group classes tab', JSON.stringify(kme?.nav.map((t) => t.key)) === '["overview","one","clients","times"]'
+    && JSON.stringify(kme.nav.find((t) => t.key === 'clients').subs.map((s) => s.key)) === '["clients.one"]', JSON.stringify(kme?.nav));
   const kview = (await call('/api/expert', { cookie: kavya })).json;
   check('Kavya: both client lists and the group lists (empty)', Array.isArray(kview.clientsGroup) && kview.clientsGroup.length === 0 && Array.isArray(kview.clientsOne) && Array.isArray(kview.groupToday));
   check('experts cannot see the change list', (await call('/api/owner/changes', { cookie: kavya })).status === 403);
@@ -311,7 +323,7 @@ try {
   let tm = (await call('/api/expert/times', { cookie: meera })).json;
   check('My times: Cradlewell calendar, her week (Monday to Saturday, three times each)', tm.calendar === 'own' && [1, 2, 3, 4, 5, 6].every((d) => tm.week[d].length === 3) && tm.week[0].length === 0, JSON.stringify(tm));
   check('My times on Cal.com: set there', (await call('/api/expert/times', { cookie: neha })).json.calendar === 'cal'
-    && (await call('/api/expert/times', { cookie: neha, body: { week: { 1: ['10:00'] } } })).status === 400);
+    && (await call('/api/expert/times', { cookie: neha, body: { step: 60, hours: { 1: [{ start: '10:00', end: '11:00' }] } } })).status === 400);
   check('Cal.com link that is not a booking link: said so', /not a booking link/.test((await call('/api/expert/times', { cookie: neha })).json.error ?? ''));
   // A Cal.com expert sees the weekly hours her Cal.com free times show (Cal.com faked), read only.
   await db().query("UPDATE professionals SET cal_url = 'https://cal.com/ritu/birth-prep' WHERE id = 'CW-E-105'");
@@ -429,22 +441,25 @@ try {
   let v0 = await ver();
   const dow = (d) => new Date(`${d}T00:00:00Z`).getUTCDay();
   const saved = async () => (await db().query("SELECT work_days, slots, day_slots FROM professionals WHERE id = 'CW-E-103'"))[0][0];
-  const wk = { ...tm.week, 1: [...tm.week[1], '09:00'], 0: ['11:30'] }; // only more times: no booking loses its time
-  check('save a week (Monday one more time, Sunday on): kept where the app reads it, the app told', (await call('/api/expert/times', { cookie: meera, body: { week: wk } })).status === 200
-    && await (async () => { const r = await saved(); return JSON.stringify(r.work_days) === '[0,1,2,3,4,5,6]' && r.slots.includes('09:00') && r.slots.includes('11:30')
-      && JSON.stringify(r.day_slots[1]) === JSON.stringify([...wk[1]].sort()) && JSON.stringify(r.day_slots[0]) === '["11:30"]' && r.day_slots[2].length === 3; })() && await ver() === v0 + 1);
+  const plus = (t, m) => { const x = Number(t.slice(0, 2)) * 60 + Number(t.slice(3)) + m; return `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`; };
+  const range = (t) => ({ start: t, end: plus(t, tm.step) }); // one start time
+  // Only more times (Monday one at 07:00, Sunday on at 11:30): no booking loses its time.
+  const wk = { ...tm.hours, 1: [range('07:00'), ...tm.hours[1]], 0: [range('11:30')] };
+  const saveWk = (hours) => call('/api/expert/times', { cookie: meera, body: { hours, step: tm.step } });
+  check('save a week (Monday one more time, Sunday on): kept where the app reads it, the app told', (await saveWk(wk)).status === 200
+    && await (async () => { const r = await saved(); return JSON.stringify(r.work_days) === '[0,1,2,3,4,5,6]' && r.slots.includes('07:00') && r.slots.includes('11:30')
+      && JSON.stringify(r.day_slots[1]) === JSON.stringify(['07:00', ...tm.week[1]].sort()) && JSON.stringify(r.day_slots[0]) === '["11:30"]' && r.day_slots[2].length === 3; })() && await ver() === v0 + 1);
   check('My times: her booked sessions for the calendar, no family emails', tm.booked.length > 0 && tm.booked.every((x) => x.sessionId && x.date >= today && x.start && !('email' in x))
     && tm.last === addDays(today, 365) && /^\d\d:\d\d/.test(tm.now));
   check('My times: the saved week back', JSON.stringify((await call('/api/expert/times', { cookie: meera })).json.week[0]) === '["11:30"]');
-  check('no day on, or a bad time: refused', (await call('/api/expert/times', { cookie: meera, body: { week: {} } })).status === 400
-    && (await call('/api/expert/times', { cookie: meera, body: { week: { 1: ['9am'] } } })).status === 400);
+  check('no day on, or a bad time: refused', (await saveWk({})).status === 400 && (await saveWk({ 1: [{ start: '9am', end: '10:00' }] })).status === 400);
   // Turning off a day families booked: refused, with those sessions to reschedule first; once moved, the day goes off.
   const mine = (await db().query("SELECT id, date, start, end, data FROM sessions WHERE pro_id = 'CW-E-103' AND mode = 'online' AND status = 'confirmed' AND date > ? ORDER BY date, start", [addDays(today, 1)]))[0]
     .filter((r) => (typeof r.data === 'string' ? JSON.parse(r.data) : r.data)?.group !== true && dow(r.date) !== dow(today));
   check('Meera has a 1-to-1 session to test with', mine.length > 0);
   const off = dow(mine[0].date), wkOff = { ...wk, [off]: [] };
   v0 = await ver();
-  const no = await call('/api/expert/times', { cookie: meera, body: { week: wkOff } });
+  const no = await saveWk(wkOff);
   const onOff = mine.filter((r) => dow(r.date) === off).map((r) => r.id).sort();
   check('day off with bookings: refused, those sessions listed to reschedule', no.status === 409 && /Reschedule/.test(no.json.error)
     && JSON.stringify(no.json.conflicts.map((c) => c.sessionId).sort()) === JSON.stringify(onOff)
@@ -453,8 +468,8 @@ try {
   for (const c of no.json.conflicts) {
     await call('/api/expert/session/change', { cookie: meera, body: { sessionId: c.sessionId, whole: false, date: addDays(c.date, 1), start: c.start, end: c.end, meetUrl: c.meetUrl } });
   }
-  check('rescheduled, then saved: the day is off', (await call('/api/expert/times', { cookie: meera, body: { week: wkOff } })).status === 200 && (await saved()).day_slots[off].length === 0);
-  check('turning a day back on: never blocked', (await call('/api/expert/times', { cookie: meera, body: { week: wk } })).status === 200);
+  check('rescheduled, then saved: the day is off', (await saveWk(wkOff)).status === 200 && (await saved()).day_slots[off].length === 0);
+  check('turning a day back on: never blocked', (await saveWk(wk)).status === 200);
   // Weekly hours, as the page saves them: ranges and a session length, turned into the start times the app books.
   tm = (await call('/api/expert/times', { cookie: meera })).json;
   check('My times: her start times shown as weekly hours', tm.step > 0 && [1, 2, 3, 4, 5, 6].every((d) => tm.hours[d].length > 0), JSON.stringify(tm.hours));
@@ -464,6 +479,7 @@ try {
   check('the hours come back as typed', JSON.stringify((await call('/api/expert/times', { cookie: meera })).json.hours[0]) === '[{"start":"11:30","end":"13:15"}]');
   check('overlapping hours: refused', (await call('/api/expert/times', { cookie: meera, body: { step: 60, hours: { 1: [{ start: '09:00', end: '12:00' }, { start: '11:00', end: '13:00' }] } } })).status === 400);
   const [[booked]] = await db().query("SELECT date FROM sessions WHERE pro_id = 'CW-E-103' AND status = 'confirmed' AND mode = 'online' AND date > ? ORDER BY date LIMIT 1", [today]);
+  check('leave on a date that does not exist: refused', (await call('/api/expert/leave', { cookie: meera, body: { from: '2027-02-30', to: '2027-02-30' } })).status === 400);
   const lvNo = await call('/api/expert/leave', { cookie: meera, body: { from: booked.date, to: booked.date } });
   check('leave on a day with a booked session: refused, the sessions listed', lvNo.status === 409 && lvNo.json.conflicts.length > 0 && lvNo.json.conflicts.every((c) => c.date === booked.date));
   check('leave in the past: refused', (await call('/api/expert/leave', { cookie: meera, body: { from: addDays(today, -3), to: addDays(today, -2) } })).status === 400);
@@ -548,7 +564,8 @@ try {
   // --- Sowmya: group only ---
   const sowmya = await signIn('sowmya@example.com');
   const sv = (await call('/api/expert', { cookie: sowmya })).json;
-  check('Sowmya (group only): every tab, both client lists', JSON.stringify(sv.nav.find((t) => t.key === 'clients').subs.map((s) => s.key)) === '["clients.group","clients.one"]' && Array.isArray(sv.oneToday));
+  check('Sowmya (group only): no 1-to-1 tab, only group clients', JSON.stringify(sv.nav.map((t) => t.key)) === '["overview","group","clients","times"]'
+    && JSON.stringify(sv.nav.find((t) => t.key === 'clients').subs.map((s) => s.key)) === '["clients.group"]', JSON.stringify(sv.nav));
 
   // --- the page ---
   const page = await call('/');
@@ -586,12 +603,117 @@ try {
     check('tapping Join (nothing to type): sent to the meeting, marked present', ok.status === 200 && ok.json.url === 'https://meet.google.com/abc-defg-hij'
       && JSON.stringify(await att('CW-S-JN1')) === '{"status":"present","marked_by":"auto:join"}', JSON.stringify(ok.json));
     check('the click is kept, with the email they registered', JSON.stringify((await db().query("SELECT email, clicks FROM xd_joins WHERE session_id = 'CW-S-JN1'"))[0][0]) === '{"email":"join.family@mail.test","clicks":1}');
+    const many = await Promise.all(Array.from({ length: 40 }, () => call('/api/join', { body: { t: tok(j1) } })));
+    check('40 taps from one address (families on one mobile network): all go through', many.every((r) => r.status === 200));
     await db().query("UPDATE sessions SET date = ? WHERE id = 'CW-S-JN1'", [addDays(n.date, -1)]);
     check('the expert cannot change a mark from the Join link', (await call('/api/expert/attendance', { cookie: await signIn('meera@example.com'), body: { sessionId: 'CW-S-JN1', status: 'absent' } })).status === 403);
     const ne = await call('/api/join', { body: { t: tok(j2) } });
     check('no email on file: also sent to the meeting and marked present', ne.status === 200 && ne.json.url && (await att('CW-S-JN2'))?.marked_by === 'auto:join');
     check('before the Join link opens: said so, not marked', (await call(`/api/join/info?t=${encodeURIComponent(tok(j3))}`)).json.state === 'early'
       && (await call('/api/join', { body: { t: tok(j3) } })).status === 400 && await att('CW-S-JN3') === null);
+  }
+
+  // --- reminder emails to experts, 10 minutes before an online session ---
+  {
+    const D = '2031-03-10';
+    const add = (id, pro, cust, data) => db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES (?,?,?,?,'lactation','Lactation Consultation',?,'10:00','10:45','online','confirmed',?)`,
+      [id, `BK-${id}`, cust, pro, D, JSON.stringify(data)]);
+    await add('CW-S-RM1', 'CW-E-103', 'CW-C-JN1', { group: true, meetUrl: 'https://meet.google.com/rem-inde-rxx' });
+    await add('CW-S-RM2', 'CW-E-103', 'CW-C-JN2', { group: true });
+    await add('CW-S-RM3', 'CW-E-102', 'CW-C-JN1', { meetUrl: 'https://meet.google.com/rem-inde-ryy' });
+    await db().query("INSERT INTO xd_access (pro_id, enabled, updated_at) VALUES ('CW-E-102', 0, 0)"); // Sowmya blocked for now
+    const { sendReminders } = await import('../server/remind.mjs');
+    let n = outbox.length;
+    check('11 minutes before: no reminder yet', await sendReminders({ date: D, time: '09:49' }) === 0 && outbox.length === n);
+    const sent = await sendReminders({ date: D, time: '09:50' });
+    const mails = outbox.slice(n);
+    check('10 minutes before: one email for the group class, to the expert, with her meeting link (not a Join link)', sent === 1 && mails.length === 1
+      && mails[0].to === 'meera@example.com' && /2 booked/.test(mails[0].text) && /Join: https:\/\/meet\.google\.com\/rem-inde-rxx/.test(mails[0].text)
+      && !/\/join\//.test(mails[0].text), JSON.stringify(mails));
+    check('a blocked expert gets none', !mails.some((m) => m.to === 'sowmya@example.com'));
+    n = outbox.length;
+    check('sent once: not again the next minute', await sendReminders({ date: D, time: '09:51' }) === 0 && outbox.length === n);
+    await db().query("UPDATE sessions SET start = '10:30', end = '11:15' WHERE id IN ('CW-S-RM1','CW-S-RM2')");
+    const moved = await sendReminders({ date: D, time: '10:25' });
+    check('moved to a new time: a new reminder', moved === 1 && outbox.length === n + 1 && /10:30 AM/.test(outbox.at(-1).subject), JSON.stringify({ moved, mails: outbox.slice(n) }));
+    await db().query("DELETE FROM xd_access WHERE pro_id = 'CW-E-102'");
+    await db().query("DELETE FROM sessions WHERE id IN ('CW-S-RM1','CW-S-RM2','CW-S-RM3')");
+  }
+
+  // --- browser notifications to experts, 10 minutes before an online session (server/push.mjs) ---
+  {
+    const { createECDH, createHmac, createDecipheriv } = await import('node:crypto');
+    const { setPushOn, sendPushReminders } = await import('../server/push.mjs');
+    setPushOn(true);
+    // What the browser does with a message (RFC 8291).
+    const readPush = (buf, ua, auth) => {
+      const hkdf = (salt, ikm, info, len) => createHmac('sha256', createHmac('sha256', salt).update(ikm).digest()).update(Buffer.concat([info, Buffer.from([1])])).digest().subarray(0, len);
+      const salt = buf.subarray(0, 16), as = buf.subarray(21, 21 + buf[20]), ct = buf.subarray(21 + buf[20]);
+      const ikm = hkdf(Buffer.from(auth, 'base64url'), ua.computeSecret(as), Buffer.concat([Buffer.from('WebPush: info\0'), ua.getPublicKey(), as]), 32);
+      const d = createDecipheriv('aes-128-gcm', hkdf(salt, ikm, Buffer.from('Content-Encoding: aes128gcm\0'), 16), hkdf(salt, ikm, Buffer.from('Content-Encoding: nonce\0'), 12));
+      d.setAuthTag(ct.subarray(-16));
+      const p = Buffer.concat([d.update(ct.subarray(0, -16)), d.final()]);
+      return JSON.parse(p.subarray(0, p.lastIndexOf(2)).toString());
+    };
+    const meera = await signIn('meera@example.com');
+    const k = await call('/api/expert/push/key', { cookie: meera });
+    check('push: the server key for the browser', k.status === 200 && Buffer.from(k.json.key, 'base64url').length === 65);
+    check('push: only for experts', (await call('/api/expert/push/key', { cookie: await signIn('owner@example.com') })).status === 403);
+    const ua = createECDH('prime256v1'); ua.generateKeys();
+    const keys = { p256dh: ua.getPublicKey('base64url'), auth: 'BTBZMqHH6r4Tts7J_aSIgg' };
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/test-meera';
+    const bad = await Promise.all([{ endpoint: 'https://evil.example/fcm', keys }, { endpoint: 'http://fcm.googleapis.com/x', keys }, { endpoint: 'https://169.254.169.254/x', keys }, { endpoint, keys: { p256dh: 'abc', auth: keys.auth } }]
+      .map((body) => call('/api/expert/push/subscribe', { cookie: meera, body })));
+    check('push: only a real push service, with real browser keys', bad.every((r) => r.status === 400), bad.map((r) => r.status).join());
+    check('push: turned on', (await call('/api/expert/push/subscribe', { cookie: meera, body: { endpoint, keys } })).status === 200
+      && (await db().query("SELECT pro_id FROM xd_push_subs"))[0].map((r) => r.pro_id).join() === 'CW-E-103');
+    const D = '2031-04-14';
+    await db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES
+      ('CW-S-PU1','BK-PU1','CW-C-JN1','CW-E-103','lactation','Lactation Consultation',?,'10:00','10:45','online','confirmed',?),
+      ('CW-S-PU2','BK-PU2','CW-C-JN1','CW-E-103','lactation','Lactation Consultation',?,'15:00','15:45','online','confirmed','{}')`,
+    [D, JSON.stringify({ meetUrl: 'https://meet.google.com/pus-hnot-ify' }), D]);
+    const realFetch4 = globalThis.fetch, pushed = [];
+    let reply = 201;
+    globalThis.fetch = async (url, init = {}) => {
+      if (!String(url).startsWith('https://fcm.googleapis.com/')) return realFetch4(url, init);
+      pushed.push({ url: String(url), headers: init.headers, msg: readPush(init.body, ua, keys.auth) });
+      return new Response('', { status: reply });
+    };
+    try {
+      check('push: 11 minutes before, nothing yet', await sendPushReminders({ date: D, time: '09:49' }) === 0 && pushed.length === 0);
+      const sent = await sendPushReminders({ date: D, time: '09:50' });
+      const m = pushed[0];
+      check('push: 10 minutes before, one notification, encrypted for this browser, with the meeting link', sent === 1 && pushed.length === 1 && m.url === endpoint
+        && m.msg.title === 'Lactation Consultation starts in 10 minutes' && /^1-to-1 with .+ · 10:00 AM\nClick to join on Google Meet$/.test(m.msg.body)
+        && m.msg.url === 'https://meet.google.com/pus-hnot-ify' && m.msg.join === true && /^vapid t=.+, k=/.test(m.headers.Authorization) && m.headers.TTL === '600', JSON.stringify(m?.msg));
+      check('push: sent once', await sendPushReminders({ date: D, time: '09:51' }) === 0 && pushed.length === 1);
+      reply = 500;
+      check('push: the push service failed: tried again next minute', await sendPushReminders({ date: D, time: '14:50' }) === 0
+        && (await db().query("SELECT COUNT(*) n FROM xd_push_sent WHERE start = '15:00'"))[0][0].n === 0);
+      reply = 201;
+      const again = await sendPushReminders({ date: D, time: '14:51' });
+      check('push: no meeting link yet: says so and opens the dashboard', again === 1 && pushed.at(-1).msg.join === false && /No meeting link yet/.test(pushed.at(-1).msg.body)
+        && pushed.at(-1).msg.url.endsWith('/#one.today'), JSON.stringify(pushed.at(-1).msg));
+      await db().query("DELETE FROM xd_push_sent WHERE start = '15:00'");
+      reply = 410;
+      await sendPushReminders({ date: D, time: '14:52' });
+      check('push: a browser that turned it off is forgotten', (await db().query('SELECT COUNT(*) n FROM xd_push_subs'))[0][0].n === 0);
+      reply = 201;
+      await call('/api/expert/push/subscribe', { cookie: meera, body: { endpoint, keys } });
+      check('push: signing out turns it off for this browser', (await call('/api/expert/push/unsubscribe', { cookie: meera, body: { endpoint } })).status === 200
+        && (await db().query('SELECT COUNT(*) n FROM xd_push_subs'))[0][0].n === 0);
+    } finally { globalThis.fetch = realFetch4; }
+    check('push: the service worker is served', (await call('/sw.js')).status === 200 && /showNotification/.test((await call('/sw.js')).text));
+    await db().query("DELETE FROM sessions WHERE id IN ('CW-S-PU1','CW-S-PU2')");
+  }
+
+  // --- the address the sign-in limits count: a made-up X-Forwarded-For does not get around them ---
+  {
+    const fake = (xff) => ({ headers: xff ? { 'x-forwarded-for': xff } : {}, socket: { remoteAddress: '10.0.0.9' } });
+    check('sign-in limits: a made-up X-Forwarded-For is ignored', ipOf(fake('1.2.3.4')) === '10.0.0.9');
+    process.env.XD_BEHIND_PROXY = '1';
+    check('behind nginx: the address nginx added (the last one)', ipOf(fake('6.6.6.6, 1.2.3.4')) === '1.2.3.4' && ipOf(fake('')) === '10.0.0.9');
+    delete process.env.XD_BEHIND_PROXY;
   }
 
   // --- too many wrong passwords for one email: it waits, even for the right one ---

@@ -160,6 +160,39 @@ const BUSY = `CREATE TABLE IF NOT EXISTS xd_busy (
   INDEX (pro_id, date)
 )`;
 
+// Reminder emails sent to experts before a session (server/remind.mjs): one row per expert and start time.
+const REMINDERS = `CREATE TABLE IF NOT EXISTS xd_reminders (
+  pro_id VARCHAR(20) NOT NULL,
+  date VARCHAR(10) NOT NULL,
+  start VARCHAR(5) NOT NULL,
+  sent_at BIGINT NOT NULL,
+  PRIMARY KEY (pro_id, date, start),
+  INDEX (date)
+)`;
+
+// Browser notifications (server/push.mjs): each browser an expert turned reminders on in, the notifications sent (one
+// per expert and start time) and the server's own key pair (the private key sealed with XD_SECRET).
+const PUSH = [`CREATE TABLE IF NOT EXISTS xd_push_subs (
+  id CHAR(64) NOT NULL PRIMARY KEY,
+  pro_id VARCHAR(20) NOT NULL,
+  endpoint VARCHAR(1000) NOT NULL,
+  p256dh VARCHAR(120) NOT NULL,
+  auth VARCHAR(60) NOT NULL,
+  created_at BIGINT NOT NULL,
+  INDEX (pro_id)
+)`, `CREATE TABLE IF NOT EXISTS xd_push_sent (
+  pro_id VARCHAR(20) NOT NULL,
+  date VARCHAR(10) NOT NULL,
+  start VARCHAR(5) NOT NULL,
+  sent_at BIGINT NOT NULL,
+  PRIMARY KEY (pro_id, date, start),
+  INDEX (date)
+)`, `CREATE TABLE IF NOT EXISTS xd_push_key (
+  id TINYINT NOT NULL PRIMARY KEY,
+  public_key VARCHAR(120) NOT NULL,
+  private_enc VARCHAR(300) NOT NULL
+)`];
+
 let pool = null;
 export function db() {
   pool ??= mysql.createPool({ ...config(), dateStrings: true, connectionLimit: 10, queueLimit: 100, multipleStatements: false });
@@ -188,6 +221,10 @@ export async function connect() {
   ok.links = ok.connections;
   try { await db().query(LINKS); await db().query(BUSY); }
   catch (e) { ok.links = false; console.log(`Meeting links off: cannot make the xd_links and xd_busy tables (${e.code ?? e.message}). See the README, "Database user".`); }
+  try { await db().query(REMINDERS); ok.reminders = true; }
+  catch (e) { ok.reminders = false; console.log(`Expert reminders off: cannot make the xd_reminders table (${e.code ?? e.message}). See the README, "Database user".`); }
+  try { for (const sql of PUSH) await db().query(sql); ok.push = true; }
+  catch (e) { ok.push = false; console.log(`Browser notifications off: cannot make the xd_push_ tables (${e.code ?? e.message}). See the README, "Database user".`); }
   return ok;
 }
 

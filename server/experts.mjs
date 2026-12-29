@@ -2,6 +2,7 @@
 import { db } from './db.mjs';
 import { env } from './env.mjs';
 import { BUILT_IN_CLASSES, teachesOf, appOf } from '../lib/sessions.mjs';
+import { json, list } from '../lib/util.mjs';
 
 // The Cradlewell app's built-in sample experts (its src/data/professionals.js), by ID and name. Like the app, the
 // dashboard never shows them, unless one was renamed in the admin dashboard (then it is someone real).
@@ -9,13 +10,11 @@ import { BUILT_IN_CLASSES, teachesOf, appOf } from '../lib/sessions.mjs';
 const SAMPLE_NAMES = new Map([['CW-E-001', 'Ananya S.'], ['CW-E-002', 'Meera S.'], ['CW-E-003', 'Kavya M.'], ['CW-E-004', 'Neha R.'], ['CW-E-006', 'Anjali P.'], ['CW-E-007', 'Pooja V.']]);
 export const hiddenSample = (r) => env('XD_SHOW_SAMPLES') !== '1' && !!r.sample && SAMPLE_NAMES.get(r.id) === r.name;
 
-const list = (v) => { if (Array.isArray(v)) return v; try { const x = JSON.parse(v ?? '[]'); return Array.isArray(x) ? x : []; } catch { return []; } };
-const obj = (v) => { if (v && typeof v === 'object') return v; try { return JSON.parse(v ?? '{}') ?? {}; } catch { return {}; } };
 
 // Service IDs that are group classes: the built-in ones, and services added in the admin dashboard with class times.
 export async function groupServiceIds() {
   const [rows] = await db().query('SELECT id, group_class FROM custom_services');
-  return new Set([...BUILT_IN_CLASSES, ...rows.filter((r) => r.group_class && obj(r.group_class).days).map((r) => r.id)]);
+  return new Set([...BUILT_IN_CLASSES, ...rows.filter((r) => r.group_class && json(r.group_class).days).map((r) => r.id)]);
 }
 
 // Which kinds of session each expert already has (group, one), from the app's sessions.

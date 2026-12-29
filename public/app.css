@@ -21,7 +21,7 @@ h1, h2, h3, p { margin: 0; }
 b { font-weight: 600; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* Figures only: Inter's tabular setting also widens hyphens, so never on running text. */
-.num, .tile b, .slot b { font-variant-numeric: tabular-nums; }
+.num, .slot b { font-variant-numeric: tabular-nums; }
 
 /* buttons */
 .btn, .btn2 { min-height: 40px; padding: 0 16px; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap;
@@ -123,11 +123,6 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .mehead { display: flex; align-items: center; gap: 12px; padding: 6px 6px 12px; margin-bottom: 6px; border-bottom: 1px solid var(--line); min-width: 0; }
 .mehead > div { min-width: 0; }
 .mehead b { display: block; font-size: 14px; } .mehead > div span { display: block; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
-.mehead.big { padding: 0 0 16px; margin-bottom: 16px; } .mehead.big .av { width: 48px; height: 48px; font-size: 16px; }
-.mehead.big h2 { margin: 0; } .mehead.big > div span { font-size: 13px; }
-.pf { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; margin: 0 0 16px; font-size: 14px; }
-.pf dt { color: var(--muted); } .pf dd { margin: 0; overflow-wrap: anywhere; }
-.profile .muted { margin-bottom: 16px; }
 .main { flex: 999 1 560px; min-width: 0; padding: 32px clamp(16px, 4vw, 48px) 64px; display: flex; flex-direction: column; gap: 20px; max-width: 1184px; }
 .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; padding-bottom: 4px; }
 .top h1 { font-size: 28px; font-weight: 600; line-height: 1.2; letter-spacing: -.01em; margin-bottom: 4px; } .top p { color: var(--muted); font-size: 14px; }
@@ -142,11 +137,39 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .subtabs .n.plain-n { background: var(--raised); color: var(--text-2); }
 
 /* overview figures */
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px; }
-.tile { min-width: 0; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px; }
-.tile b { font-size: 28px; font-weight: 600; line-height: 1; }
-.tile b.alert { color: var(--red-ink); }
-.tile .small { font-size: 12px; margin-top: -4px; }
+/* The Overview: period tabs, the dates, four counts with icons, then the sessions in that time. */
+.periods { display: flex; flex-direction: column; gap: 12px; }
+.ptabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.ptabs button { min-height: 40px; padding: 0 20px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: 15px; font-weight: 500; cursor: pointer; }
+.ptabs button:hover { color: var(--text); }
+.ptabs button.on { background: #ECEEF2; color: var(--text); font-weight: 600; }
+.pdate { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 15px; }
+.pdate .sico { width: auto; height: auto; background: none; color: var(--muted); }
+.ocards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px; }
+.ocards > * { grid-column: span 2; }
+.ocards.n5 > :nth-child(-n+2) { grid-column: span 3; } /* 5 cards: 2 wide above 3 */
+.stat { padding: 20px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; border-radius: 16px; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.stat:hover { border-color: rgba(75, 105, 209, .45); box-shadow: 0 2px 8px rgba(28, 29, 43, .06); }
+.back { align-self: flex-start; min-height: 36px; padding: 0 12px 0 8px; margin-left: -8px; border: 0; border-radius: 8px; background: none; color: var(--accent-dark); font-size: 15px; font-weight: 500; cursor: pointer; }
+.back:hover { background: var(--accent-soft); }
+.cnum { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; margin-right: 4px; }
+.stat > span:not(.sico) { margin-top: 12px; color: var(--text-2); }
+.stat b { font-size: 28px; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.sico { flex: none; display: inline-grid; place-items: center; width: 48px; height: 48px; border-radius: 12px; }
+.sico.group { background: #EFEBFD; color: #6B4FD8; }
+.sico.one { background: #E8F0FE; color: #2F6FE0; }
+.sico.booked { background: #FDEFE3; color: #B5652A; }
+.sico.done { background: #E4F3E8; color: var(--green); }
+.sico.present { background: #E2F5EF; color: #13795B; }
+.sico.absent { background: var(--red-bg); color: var(--red-ink); }
+.slist { padding: 0 20px; border-radius: 16px; }
+.srow { display: flex; align-items: flex-start; gap: 16px; padding: 20px 0; }
+.srow + .srow { border-top: 1px solid var(--line); }
+.srow b { font-size: 17px; }
+.srow .muted { margin-top: 2px; }
+.srow > .chip { margin-top: 4px; }
+.slink { margin-top: 12px; }
+.chip.live { background: var(--accent-soft); color: var(--accent-dark); }
 
 /* class and session cards: a timetable, the time in its own column */
 .item { padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
@@ -186,6 +209,7 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .toolbar:empty { display: none; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; margin-left: auto; }
+.periods .filters { justify-content: flex-start; margin-left: 0; }
 .tablebox { border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: clip; }
 .tablebar { padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .tablebox > .scroll > .t { border: 0; border-radius: 0; }
@@ -235,8 +259,9 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
   .nb, .nb.out { width: auto; }
   .main { padding-top: 24px; }
   .top h1 { font-size: 24px; }
-  .tiles { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
-  .tile { padding: 12px; gap: 4px; } .tile b { font-size: 24px; } .tile .muted { font-size: 12px; } .tile .small { margin-top: 0; }
+  .ocards { grid-template-columns: 1fr 1fr; gap: 12px; } .ocards > *, .ocards.n5 > :nth-child(n) { grid-column: auto; }
+  .ocards.n5 > :first-child { grid-column: span 2; } .stat { padding: 16px; } .sico { width: 40px; height: 40px; }
+  .ptabs { flex-wrap: nowrap; gap: 2px; } .ptabs button { flex: none; min-height: 36px; padding: 0 10px; font-size: 13px; } .slist { padding: 0 16px; } .srow { gap: 12px; padding: 16px 0; }
   .item.timed { grid-template-columns: minmax(0, 1fr); }
   .slot { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--line); border-radius: 14px 14px 0 0; }
   .slot b { font-size: 15px; order: -1; }
@@ -290,17 +315,8 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 /* My times */
 .times { padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; margin-bottom: 8px; }
 .times .conn:first-child { border-top: 0; padding-top: 0; }
-.pick { display: flex; flex-wrap: wrap; gap: 8px; }
-.pick button { min-width: 56px; min-height: 40px; padding: 0 12px; border: 1px solid var(--field); border-radius: 10px; background: var(--card); color: var(--text-2); font-size: 14px; font-weight: 500; cursor: pointer; }
-.pick button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.tchip { display: inline-flex; align-items: center; gap: 2px; min-height: 32px; padding: 0 4px 0 10px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-dark); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.tchip button { width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; }
-.tchip button:hover { background: rgba(75, 105, 209, .15); }
 .in.tin { width: auto; }
-.tchip.ro { padding: 0 10px; }
-.tday { flex: 0 0 150px; font-size: 14px; }
 .times .stack .conn { align-items: flex-start; padding: 10px 0; }
-@media (max-width: 640px) { .tday { flex-basis: auto; } }
 
 /* My times, laid out like Cal.com's availability page: Weekly hours, Date overrides, and the time zone beside. */
 .small { font-size: 13px; }
@@ -332,6 +348,7 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .wkbar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-bottom: 16px; min-height: 44px; }
 .wkbar > .muted { margin-right: auto; }
 .wkpage { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+.wkpage.one { grid-template-columns: minmax(0, 1fr); }
 .wk { padding: 0; overflow: hidden; }
 .wkhead { padding: 18px 24px; border-bottom: 1px solid var(--line); background: #FBFBFD; }
 .wkhead h2 { font-size: 16px; font-weight: 600; }
@@ -368,7 +385,6 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
   .wkcopy { grid-column: 1 / -1; justify-self: stretch; max-width: none; }
   .wkr .in.tin { width: auto; flex: 1; min-width: 0; }
 }
-.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
 .wkside > .btn2 { justify-content: center; }
 
 /* Owner's Experts page: the Cal.com page and its API key (added by the owner only); sign-in status. */
@@ -381,3 +397,15 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .ox .linkbtn.danger { color: var(--red-ink); }
 .calk form { gap: 6px; }
 .calk .in.sm { min-height: 32px; width: 180px; font-size: 13px; padding: 0 10px; }
+
+/* Session reminders: the Overview's "Turn on" card and the bar when a session starts in the next 10 minutes. */
+.remind, .soon { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 12px; margin-bottom: 18px; }
+.remind { background: var(--accent-soft); }
+.soon { background: var(--amber-bg); border: 1px solid #F2D9A0; }
+.remind .bell, .soon .bell { width: 40px; height: 40px; border-radius: 10px; background: var(--card); display: grid; place-items: center; flex: none; }
+.remind .bell { color: var(--accent); }
+.soon .bell { color: #B7791F; }
+.remind b, .soon b { display: block; }
+.remind span:not(.bell), .soon span:not(.bell):not(.nolink) { color: var(--muted); font-size: 14px; }
+.remind .grow, .soon .grow { flex: 1; min-width: 0; }
+@media (max-width: 760px) { .remind, .soon { flex-wrap: wrap; } .remind .btn, .soon .btn { width: 100%; text-align: center; } }

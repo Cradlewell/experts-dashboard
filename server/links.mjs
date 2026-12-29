@@ -15,6 +15,7 @@ import { db } from './db.mjs';
 import { nowIST, addDays } from '../lib/time.mjs';
 import { tokenFor, linkConnections } from './connect.mjs';
 import { appFor, meetingKey, managed, istIso, minutesBetween, busyRows, invitable } from '../lib/links.mjs';
+import { json } from '../lib/util.mjs';
 
 const GCAL = 'https://www.googleapis.com/calendar/v3';
 const ZOOM = 'https://api.zoom.us/v2';
@@ -66,7 +67,6 @@ const APP = {
   },
 };
 
-const parse = (d) => (typeof d === 'string' ? JSON.parse(d) : d ?? {});
 const at = (date, time) => Date.parse(istIso(date, time));
 const waitUntil = new Map(); // `${proId}|${mkey}` -> ms: after an error
 
@@ -107,7 +107,7 @@ export async function syncLinks(now = Date.now()) {
     const conns = await linkConnections();
     const meetings = new Map();
     for (const r of rows) {
-      const d = parse(r.data);
+      const d = json(r.data);
       const s = { id: r.id, customerId: r.customer_id, serviceId: r.service_id, title: r.title, date: r.date, start: r.start, end: r.end, status: r.status,
         group: d.group === true, calUid: d.calUid, meetUrl: d.meetUrl, xdLink: d.xdLink === true, email: r.client_email, proName: r.pro_name };
       const mkey = meetingKey(s), k = `${r.pro_id}|${mkey}`;

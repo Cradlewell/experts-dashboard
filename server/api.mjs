@@ -7,7 +7,9 @@ import { timesOf, saveTimes, addLeave, removeLeave } from './times.mjs';
 import { setCalKey, removeCalKey } from './calsched.mjs';
 import { allExperts } from './experts.mjs';
 import { joinInfo, join } from './join.mjs';
+import { pushOn, serverKey, subscribe, unsubscribe } from './push.mjs';
 import { nav } from '../lib/tabs.mjs';
+import { env } from './env.mjs';
 
 const MAX_BODY = 16 * 1024;
 
@@ -28,10 +30,14 @@ async function readJson(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw Object.assign(new Error('Bad JSON.'), { status: 400, expose: true }); }
 }
 
+// The visitor's address. Behind a web server (nginx) set XD_BEHIND_PROXY=1: then it is the last X-Forwarded-For entry,
+// the one nginx added (anything before it came from the visitor and can be made up). Otherwise the header is ignored.
+export const ipOf = (req) => (env('XD_BEHIND_PROXY') === '1' && String(req.headers['x-forwarded-for'] ?? '').split(',').pop().trim()) || req.socket.remoteAddress || '';
+
 // A few tries per minute per address for the sign-in calls (in memory: enough for one server).
 const hits = new Map();
 function tooMany(req, what, max) {
-  const ip = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '').split(',')[0].trim();
+  const ip = ipOf(req);
   const key = `${what}|${ip}`, now = Date.now();
   const h = hits.get(key);
   if (!h || now - h.start > 15 * 60e3) { hits.set(key, { start: now, n: 1 }); return false; }
@@ -44,12 +50,9 @@ export async function handleApi(req, res, url) {
   const path = url.pathname, method = req.method;
   try {
     // --- a family's Join link (no sign-in: the link itself, shown only to that family in the app) ---
+    // No limit per address: families on one mobile network share an address, and a Join link cannot be guessed.
     if (path === '/api/join/info' && method === 'GET') return send(res, 200, await joinInfo(url.searchParams.get('t') ?? ''));
-    if (path === '/api/join' && method === 'POST') {
-      if (tooMany(req, 'join', 30)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
-      const b = await readJson(req);
-      return send(res, 200, await join(String(b.t ?? '')));
-    }
+    if (path === '/api/join' && method === 'POST') return send(res, 200, await join(String((await readJson(req)).t ?? '')));
     // --- signing in ---
     if (path === '/api/auth/login' && method === 'POST') {
       if (tooMany(req, 'login', 100)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
@@ -90,9 +93,7 @@ export async function handleApi(req, res, url) {
       const defaultPassword = await usesDefault(me);
       return send(res, 200, me.role === 'owner'
         ? { role: 'owner', email: me.email, name: me.name, designation: 'Cradlewell team', defaultPassword }
-        : { role: 'expert', email: me.email, name: me.name, designation: me.expert.designation, nav: nav(), defaultPassword,
-          // My Profile (read only: the Cradlewell team keeps these in the admin dashboard)
-          profile: { meeting: me.expert.app, calUrl: me.expert.calUrl, teaches: me.expert.teaches } });
+        : { role: 'expert', email: me.email, name: me.name, designation: me.expert.designation, nav: nav(me.expert.teaches), defaultPassword });
     }
     if (path === '/api/me/password' && method === 'POST') {
       if (tooMany(req, 'password', 20)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
@@ -117,6 +118,10 @@ export async function handleApi(req, res, url) {
       if (path === '/api/expert/times' && method === 'POST') return send(res, 200, { ok: true, ...(await saveTimes(me, await readJson(req))) });
       if (path === '/api/expert/leave' && method === 'POST') { await addLeave(me, await readJson(req)); return send(res, 200, { ok: true }); }
       if (path === '/api/expert/leave/remove' && method === 'POST') { const b = await readJson(req); await removeLeave(me, b.id); return send(res, 200, { ok: true }); }
+      // Browser notifications: the server's public key (for the browser to subscribe with), turn on, turn off.
+      if (path === '/api/expert/push/key' && method === 'GET') return send(res, 200, pushOn() ? { key: (await serverKey()).publicKey } : { key: null });
+      if (path === '/api/expert/push/subscribe' && method === 'POST') { await subscribe(me, await readJson(req)); return send(res, 200, { ok: true }); }
+      if (path === '/api/expert/push/unsubscribe' && method === 'POST') { const b = await readJson(req); await unsubscribe(me, b.endpoint); return send(res, 200, { ok: true }); }
       if (path === '/api/expert/disconnect' && method === 'POST') { const b = await readJson(req); await disconnect(me.id, String(b.app ?? '')); return send(res, 200, { ok: true }); }
     }
 

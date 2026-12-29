@@ -11,6 +11,8 @@ import { startAutoAttendance } from './server/autoatt.mjs';
 import { setConnectionsOn } from './server/connect.mjs';
 import { startLinks } from './server/links.mjs';
 import { startJoinLinks } from './server/join.mjs';
+import { startReminders } from './server/remind.mjs';
+import { startPush } from './server/push.mjs';
 
 const root = fileURLToPath(new URL('./public/', import.meta.url));
 const types = {
@@ -50,7 +52,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv
   const port = Number(env('PORT', '5180'));
   makeServer().listen(port, async () => {
     console.log(`Cradlewell experts dashboard: http://localhost:${port}`);
-    try { const ok = await connect(); const c = config(); console.log(`MySQL connected: ${c.host}:${c.port}/${c.database}`); setConnectionsOn(ok.connections); if (ok.meetings) startAutoAttendance(); if (ok.links) startLinks(); startJoinLinks(); }
+    try { const ok = await connect(); const c = config(); console.log(`MySQL connected: ${c.host}:${c.port}/${c.database}`); setConnectionsOn(ok.connections); if (ok.meetings) startAutoAttendance(); if (ok.links) startLinks(); startJoinLinks(); if (ok.reminders) startReminders(); startPush(ok.push); }
     catch (e) { console.log(`MySQL not connected (${e.code ?? e.message}). Check the MYSQL_ settings in .env.local.`); }
   });
 }

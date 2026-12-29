@@ -8,22 +8,19 @@
 // An expert with a Cal.com link sets all this in Cal.com: the page shows the weekly hours their Cal.com free times
 // show (read only).
 import { db } from './db.mjs';
-import { nowIST, addDays, canChange } from '../lib/time.mjs';
+import { nowIST, addDays, canChange, isDate } from '../lib/time.mjs';
+import { fail, json, list } from '../lib/util.mjs';
+import { calLink } from '../lib/sessions.mjs';
 import { cleanWeek, weekOf, lostSessions } from '../lib/links.mjs';
 import { cleanHours, cleanWeekHours, cleanOverrides, guessStep, weekHours, slotsFromHours, hoursFromFree, lostByHours } from '../lib/hours.mjs';
 import { calHours, saveCalHours } from './calsched.mjs';
 
-const fail = (status, message) => Object.assign(new Error(message), { status, expose: true });
-const list = (v) => { if (Array.isArray(v)) return v; try { const x = JSON.parse(v ?? '[]'); return Array.isArray(x) ? x : []; } catch { return []; } };
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 async function bump() {
   try { await db().query(`UPDATE meta SET v = v + 1 WHERE k = 'version'`); }
   catch (e) { console.error(`My times: cannot tell the app to load again (${e.code ?? e.message}). See the README, "Database user".`); }
 }
 
-const parse = (d) => (typeof d === 'string' ? JSON.parse(d) : d ?? {});
-const obj = (v) => { if (v && typeof v === 'object') return v; try { return JSON.parse(v ?? 'null'); } catch { return null; } };
 
 // The expert's sessions still to come (from now), as the conflict list shows them: one row per 1-to-1 session or per
 // group class. where: extra SQL on s (and its values).
@@ -34,7 +31,7 @@ async function comingUp(me, now, where = '', values = []) {
     [me.id, now.date, now.date, now.time, ...values]);
   const out = new Map();
   for (const r of rows) {
-    const d = parse(r.data), group = d.group === true;
+    const d = json(r.data), group = d.group === true;
     const k = group ? `g|${r.service_id}|${r.date}|${r.start}` : r.id;
     if (out.has(k)) { out.get(k).people += 1; continue; }
     out.set(k, { sessionId: r.id, title: r.title, client: group ? '' : String(r.client ?? '').replace(/\.$/, ''), group, people: 1,
@@ -51,16 +48,15 @@ function ownCalendar(me) {
 
 // --- Cal.com experts: their free times, as families see them --------------------------------------------------------
 // The same public Cal.com call the Cradlewell app makes (no key needed for a public event type).
-// 'calUrl|from|to' -> {at, open}. Kept a minute (quick month clicks), and only 10 seconds when the page asks for fresh
+// 'calUrl|from|to' -> {at, open}. Kept 5 minutes (opening My times again is instant), and only 10 seconds when the page asks for fresh
 // times (the expert back from changing them in Cal.com).
 const calCache = new Map();
-const KEEP = 60e3, FRESH = 10e3;
-const calEvent = (url) => { const m = /^https:\/\/(?:app\.)?cal\.com\/([^/?#]+)\/([^/?#]+)/i.exec(url ?? ''); return m ? { username: m[1], slug: m[2] } : null; };
+const KEEP = 5 * 60e3, FRESH = 10e3;
 const istParts = (iso) => { const d = new Date(Date.parse(iso) + 330 * 60e3).toISOString(); return { date: d.slice(0, 10), time: d.slice(11, 16) }; };
 
 // {open: {'YYYY-MM-DD': ['10:00', ...]}} from one day to another, or {error}.
 async function calOpen(calUrl, from, to, fresh = false) {
-  const ev = calEvent(calUrl);
+  const ev = calLink(calUrl);
   if (!ev) return { error: 'Your Cal.com link in the admin dashboard is not a booking link. Ask the Cradlewell team to check it.' };
   const key = `${calUrl}|${from}|${to}`;
   const hit = calCache.get(key);
@@ -91,7 +87,7 @@ export async function timesOf(me, fresh = false, now = nowIST()) {
     // With the Cal.com API key the owner added for them: their Cal.com schedule, to change here. Without: the hours
     // their free times show, read only.
     let sched = null;
-    try { sched = await calHours(me); } catch (e) { console.error(`Cal.com schedule (${me.id}):`, e.message); }
+    try { sched = await calHours(me, fresh); } catch (e) { console.error(`Cal.com schedule (${me.id}):`, e.message); }
     if (sched?.editable) return { calendar: 'cal', today: now.date, ...sched };
     const c = await calOpen(me.expert.calUrl, now.date, addDays(now.date, CAL_DAYS - 1), fresh);
     return { calendar: 'cal', today: now.date, editable: false, ...(c.error ? { error: c.error } : hoursFromFree(c.open)) };
@@ -108,21 +104,21 @@ export async function timesOf(me, fresh = false, now = nowIST()) {
 // SELECT *: day_slots is there only once the Cradlewell app has made it (an older app: the same times every day).
 async function savedWeek(me) {
   const [[p]] = await db().query('SELECT * FROM professionals WHERE id = ?', [me.id]);
-  return weekOf(list(p?.work_days), list(p?.slots), obj(p?.day_slots));
+  return weekOf(list(p?.work_days), list(p?.slots), json(p?.day_slots, null));
 }
 
 // The ranges as the expert typed them, when they still give the start times the app has (times changed in the admin
 // dashboard since: the ranges are worked out from those times instead).
 async function savedHours(me, week) {
   const [[h]] = await db().query('SELECT hours, step FROM xd_hours WHERE pro_id = ?', [me.id]);
-  const raw = h && obj(h.hours); // MySQL keeps JSON keys in its own order: put each range back as {start, end}
+  const raw = h && json(h.hours, null); // MySQL keeps JSON keys in its own order: put each range back as {start, end}
   const hours = raw && Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [d, (raw[d] ?? []).map((r) => ({ start: r.start, end: r.end }))]));
   if (hours && [0, 1, 2, 3, 4, 5, 6].every((d) => JSON.stringify(slotsFromHours(hours[d] ?? [], h.step)) === JSON.stringify(week[d] ?? []))) return { hours, step: h.step };
   const step = guessStep(week);
   return { hours: weekHours(week, step), step };
 }
 
-// The week: weekly hours ({hours, step}) or, as before, each day's start times ({week}; none: the day is off).
+// The week: weekly hours ({hours, step}), turned into the start times the app books.
 export async function saveTimes(me, body, now = nowIST()) {
   if (onCal(me)) { // weekly hours and date overrides, saved to their Cal.com schedule
     const h = cleanWeekHours(body?.hours);
@@ -139,10 +135,10 @@ export async function saveTimes(me, body, now = nowIST()) {
     return { hours: h.hours };
   }
   ownCalendar(me);
-  const h = body?.hours ? cleanHours(body) : null;
-  if (h?.error) throw fail(400, h.error);
-  const t = cleanWeek(h ? { week: h.week } : body);
-  if (t.error) throw fail(400, h && /at least one day/.test(t.error) ? 'Turn on at least one day, with hours.' : t.error);
+  const h = cleanHours(body);
+  if (h.error) throw fail(400, h.error);
+  const t = cleanWeek({ week: h.week });
+  if (t.error) throw fail(400, /at least one day/.test(t.error) ? 'Turn on at least one day, with hours.' : t.error);
   const lost = lostSessions((await comingUp(me, now)).filter((x) => !x.group), await savedWeek(me), t.week);
   if (lost.length) throw blocked(`${lost.length === 1 ? 'A family has' : `${lost.length} families have`} booked ${lost.length === 1 ? 'a time' : 'times'} you are taking away. Reschedule ${lost.length === 1 ? 'it' : 'them'} first, then try again.`, lost);
   try {
@@ -152,10 +148,8 @@ export async function saveTimes(me, body, now = nowIST()) {
     if (e.code === 'ER_BAD_FIELD_ERROR') throw fail(503, 'The Cradlewell app needs updating before times can differ by day. Ask the Cradlewell team.');
     throw e;
   }
-  if (h) {
-    await db().query(`INSERT INTO xd_hours (pro_id, hours, step, updated_at) VALUES (?,?,?,?)
-      ON DUPLICATE KEY UPDATE hours = VALUES(hours), step = VALUES(step), updated_at = VALUES(updated_at)`, [me.id, JSON.stringify(h.hours), h.step, Date.now()]);
-  } else await db().query('DELETE FROM xd_hours WHERE pro_id = ?', [me.id]);
+  await db().query(`INSERT INTO xd_hours (pro_id, hours, step, updated_at) VALUES (?,?,?,?)
+    ON DUPLICATE KEY UPDATE hours = VALUES(hours), step = VALUES(step), updated_at = VALUES(updated_at)`, [me.id, JSON.stringify(h.hours), h.step, Date.now()]);
   await bump();
   return { week: t.week };
 }
@@ -164,7 +158,7 @@ export async function saveTimes(me, body, now = nowIST()) {
 export async function addLeave(me, body, now = nowIST()) {
   ownCalendar(me);
   const from = String(body?.from ?? ''), to = String(body?.to || from), reason = String(body?.reason ?? '').trim().slice(0, 120) || 'Leave';
-  if (!DATE.test(from) || !DATE.test(to) || to < from) throw fail(400, 'Choose the first and last day of your leave.');
+  if (!isDate(from) || !isDate(to) || to < from) throw fail(400, 'Choose the first and last day of your leave.');
   if (from < now.date) throw fail(400, 'Leave cannot start in the past. Choose today or a later day.');
   const [[same]] = await db().query('SELECT from_date, to_date FROM leaves WHERE pro_id = ? AND from_date <= ? AND to_date >= ? LIMIT 1', [me.id, to, from]);
   if (same) throw fail(409, `You already have leave from ${same.from_date} to ${same.to_date}. Remove it first to change the days.`);
