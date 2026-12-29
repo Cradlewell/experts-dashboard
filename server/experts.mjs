@@ -54,7 +54,8 @@ export async function expertWithAccess(where, value) {
   const [rows] = await db().query(
     `SELECT p.*, COALESCE(a.token_ver, 0) AS xd_ver FROM professionals p LEFT JOIN xd_access a ON a.pro_id = p.id
      WHERE p.kind = 'expert' AND p.active = 1 AND COALESCE(a.enabled, 1) = 1 AND ${col} = ? ORDER BY p.sort_order, p.id`, [value]);
-  const r = rows.find((x) => !hiddenSample(x) && x.email);
+  // The same email exactly: the database may compare loosely (some collations treat 'ä' as 'a').
+  const r = rows.find((x) => !hiddenSample(x) && x.email && (where !== 'email' || String(x.email).trim().toLowerCase() === value));
   if (!r) return null;
   const [groupIds, kinds] = await Promise.all([groupServiceIds(), sessionKinds([r.id])]);
   return { ...shape(r, groupIds, kinds), tokenVer: Number(r.xd_ver) };

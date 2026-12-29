@@ -13,6 +13,7 @@ import { startLinks } from './server/links.mjs';
 import { startJoinLinks } from './server/join.mjs';
 import { startReminders } from './server/remind.mjs';
 import { startPush } from './server/push.mjs';
+import { setIdentityOn, startIdentity } from './server/identity.mjs';
 
 const root = fileURLToPath(new URL('./public/', import.meta.url));
 const types = {
@@ -40,10 +41,12 @@ export function makeServer() {
     if (!rel || rel.startsWith('..') || rel.split(sep).includes('..')) { res.writeHead(404).end('Not found'); return; }
     try {
       if (!(await stat(file)).isFile()) throw new Error();
+      const body = req.method === 'HEAD' ? undefined : await readFile(file); // before the headers: a failed read can still say 404
       res.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ...SECURITY });
-      res.end(req.method === 'HEAD' ? undefined : await readFile(file));
+      res.end(body);
     } catch {
-      res.writeHead(404).end('Not found');
+      if (!res.headersSent) res.writeHead(404).end('Not found');
+      else res.destroy();
     }
   });
 }
@@ -52,7 +55,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv
   const port = Number(env('PORT', '5180'));
   makeServer().listen(port, async () => {
     console.log(`Cradlewell experts dashboard: http://localhost:${port}`);
-    try { const ok = await connect(); const c = config(); console.log(`MySQL connected: ${c.host}:${c.port}/${c.database}`); setConnectionsOn(ok.connections); if (ok.meetings) startAutoAttendance(); if (ok.links) startLinks(); startJoinLinks(); if (ok.reminders) startReminders(); startPush(ok.push); }
+    try { const ok = await connect(); const c = config(); console.log(`MySQL connected: ${c.host}:${c.port}/${c.database}`); setConnectionsOn(ok.connections); if (ok.meetings) startAutoAttendance(); if (ok.links) startLinks(); startJoinLinks(); if (ok.reminders) startReminders(); setIdentityOn(ok.identity); startIdentity(); startPush(ok.push); }
     catch (e) { console.log(`MySQL not connected (${e.code ?? e.message}). Check the MYSQL_ settings in .env.local.`); }
   });
 }

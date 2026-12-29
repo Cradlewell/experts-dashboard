@@ -7,18 +7,21 @@ import { db } from './db.mjs';
 import { env } from './env.mjs';
 import { nowIST, addDays } from '../lib/time.mjs';
 import { meetingLink } from '../lib/sessions.mjs';
-import { joinToken, readJoinToken, joinWindow } from '../lib/join.mjs';
+import { joinToken, joinTokenId, joinTokenOk, joinWindow } from '../lib/join.mjs';
 import { fail, json } from '../lib/util.mjs';
 
 const secret = () => process.env.XD_SECRET;
 
+const badLink = () => fail(404, 'This Join link is not right. Open your session in the Cradlewell app and tap Join again.');
 async function sessionOf(token) {
-  const id = readJoinToken(secret(), token);
-  if (!id) throw fail(404, 'This Join link is not right. Open your session in the Cradlewell app and tap Join again.');
+  const id = joinTokenId(token);
+  if (!id) throw badLink();
   const [[s]] = await db().query(
     `SELECT s.id, s.pro_id, s.customer_id, s.title, s.date, s.start, s.end, s.mode, s.status, s.data, c.email, p.name AS expert
      FROM sessions s LEFT JOIN customers c ON c.id = s.customer_id LEFT JOIN professionals p ON p.id = s.pro_id WHERE s.id = ?`, [id]);
-  if (!s || s.mode !== 'online') throw fail(404, 'This session was not found. Open it in the Cradlewell app.');
+  // Made for this session and the family it belongs to now (a session given to another family: the old link stops).
+  if (!s || !joinTokenOk(secret(), token, s.customer_id)) throw badLink();
+  if (s.mode !== 'online') throw fail(404, 'This session was not found. Open it in the Cradlewell app.');
   return s;
 }
 
@@ -50,14 +53,14 @@ export async function join(token, now = nowIST()) {
 
 // --- the Join link in each coming online session, for the Cradlewell app ---------------------------------------------
 const base = () => (env('XD_PUBLIC_URL') || `http://localhost:${env('PORT', '5180')}`).replace(/\/+$/, '');
-export const joinUrlOf = (id) => `${base()}/join/${joinToken(secret(), id)}`;
+export const joinUrlOf = (id, family) => `${base()}/join/${joinToken(secret(), id, family)}`;
 
 export async function syncJoinLinks(now = nowIST()) {
   const [rows] = await db().query(
     `SELECT id, customer_id, JSON_UNQUOTE(JSON_EXTRACT(data, '$.joinUrl')) AS joinUrl FROM sessions
      WHERE mode = 'online' AND status = 'confirmed' AND date BETWEEN ? AND ?`, [addDays(now.date, -1), addDays(now.date, 120)]);
-  const todo = rows.filter((r) => r.joinUrl !== joinUrlOf(r.id));
-  for (const r of todo) await db().query(`UPDATE sessions SET data = JSON_SET(data, '$.joinUrl', ?) WHERE id = ?`, [joinUrlOf(r.id), r.id]);
+  const todo = rows.filter((r) => r.joinUrl !== joinUrlOf(r.id, r.customer_id));
+  for (const r of todo) await db().query(`UPDATE sessions SET data = JSON_SET(data, '$.joinUrl', ?) WHERE id = ?`, [joinUrlOf(r.id, r.customer_id), r.id]);
   const families = [...new Set(todo.map((r) => r.customer_id))];
   if (families.length) await db().query('UPDATE customers SET version = version + 1 WHERE id IN (?)', [families]); // their app reloads
   return todo.length;

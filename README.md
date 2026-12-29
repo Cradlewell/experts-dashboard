@@ -28,7 +28,7 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
 - **Upcoming** is a table too: date, time, class (and how many booked) or client, and the meeting link to copy or
   open. **Change** opens the date, start, end and meeting link to change, and **Cancel this class** (or session).
   For a group class the change is for everyone booked into it. Today's classes and sessions that have not ended have
-  **Change** too.
+  **Change** too. Change and Cancel both work until an hour before the start.
 - **Upcoming** and **Completed** have From and To dates (a calendar), right of the sub-tabs, to show only those days: up to 60 days ahead
   on Upcoming, 60 days back on Completed. Long lists come in pages: 10, 15, 50, 75 or 100 rows a page (the browser
   remembers the choice), with page numbers.
@@ -98,7 +98,7 @@ Tests: `npm test` (rules) and `npm run test:e2e` (the whole server against `crad
 | `OWNER_EMAILS` | owner addresses, comma separated |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | email for Forgot password links (same as the Cradlewell app) |
 | `XD_SECURE_COOKIE=1` | on the live server (behind HTTPS) |
-| `XD_BEHIND_PROXY=1` | behind nginx: the sign-in limits count each visitor by the address nginx passes on |
+| `XD_BEHIND_PROXY=1` | behind nginx on the same server: the sign-in limits count each visitor by the address nginx passes on (only on connections from this machine, so someone reaching port 5180 directly cannot fake it) |
 | `XD_SECRET` | made by the server on first start; keep it secret |
 | `XD_PUBLIC_URL` | the dashboard's address, e.g. https://experts.cradlewell.com (Forgot password links point to it; Zoom and Google send experts back to it) |
 | `ZOOM_…`, `GOOGLE_…`, `XD_AUTO_DEMO` | optional: attendance from Zoom and Google Meet (below) |
@@ -131,6 +131,7 @@ GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_links TO 'experts_
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_busy TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_joins TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_reminders TO 'experts_dashboard'@'localhost';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_identity TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_push_subs TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_push_sent TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_push_key TO 'experts_dashboard'@'localhost';
@@ -151,7 +152,9 @@ buttons (the server says so when it starts).
 
 For Join-link attendance, an existing install also needs the `xd_joins` line. For reminder emails to experts, the
 `xd_reminders` line (without it the server says reminders are off and everything else works). For browser
-notifications, the three `xd_push_` lines (the same: without them they are off).
+notifications, the three `xd_push_` lines (the same: without them they are off). For the email-change check, the
+`xd_identity` line: when the admin dashboard gives an expert profile a new email, the previous person's password,
+connected Zoom/Google and reminder browsers stop, and the new person sets a password with Forgot password.
 
 (MySQL lets you grant on these tables before they exist; the dashboard makes them.)
 
@@ -159,7 +162,7 @@ On its first start the server makes its tables: `xd_access` (experts the owner b
 `xd_changes`, `xd_passwords`, `xd_resets`, `xd_meetings` (meetings checked on Zoom or Google Meet), `xd_links` (meetings
 it made), `xd_busy` (times experts are busy in their Google Calendar), `xd_connections`
 (each expert's connected Zoom or Google account, its tokens encrypted with a key made from `XD_SECRET`), `xd_joins`
-(families who tapped their session's Join link, with the email they registered), `xd_reminders` (reminder emails sent),
+(families who tapped their session's Join link, with the email they registered), `xd_reminders` (reminder emails sent), `xd_identity` (each expert's email when last seen),
 `xd_push_subs` (browsers experts turned reminders on in), `xd_push_sent` (browser notifications sent) and `xd_push_key`
 (the server's own key for them, the private half encrypted with a key made from `XD_SECRET`).
 
@@ -241,8 +244,8 @@ Set up once (the buttons show only for the apps set up here):
    - Each expert's Zoom needs a paid plan (Pro or up): free Zoom keeps no list of who joined.
 3. **Google**: in Google Cloud Console, turn on the **Google Meet REST API** and the **Google Calendar API**. OAuth
    consent screen: add the scopes `https://www.googleapis.com/auth/meetings.space.readonly` (who joined),
-   `https://www.googleapis.com/auth/calendar.events` (the meeting and the family's invite) and
-   `https://www.googleapis.com/auth/calendar.freebusy` (busy times, never what the events are). Credentials → OAuth client of type **Web application**,
+   `https://www.googleapis.com/auth/calendar.events` (the meeting, the family's invite, and busy times: only the
+   times of the expert's own events and invites they accepted are read, never titles or who else is invited). Credentials → OAuth client of type **Web application**,
    authorised redirect URI `<XD_PUBLIC_URL>/api/oauth/meet/callback`. Put its ID and secret in `.env.local` as
    `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`.
    - Until Google verifies the app, add each expert's Google email under "Test users", and they see an "unverified

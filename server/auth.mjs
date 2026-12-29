@@ -9,6 +9,7 @@ import { db } from './db.mjs';
 import { env, ownerEmails, ENV_FILE } from './env.mjs';
 import { sendMail } from './mail.mjs';
 import { expertWithAccess } from './experts.mjs';
+import { checkIdentities, dropBrowsers, RESET_NEEDED } from './identity.mjs';
 
 if (!process.env.XD_SECRET) {
   process.env.XD_SECRET = randomBytes(32).toString('base64url');
@@ -26,7 +27,8 @@ export const validEmail = (e) => e.length <= 120 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 // --- who an email belongs to -----------------------------------------------------------------------
 async function whoByEmail(email) {
   if (ownerEmails().includes(email)) return { role: 'owner', id: email, email, name: 'Owner', ver: 0 };
-  const x = await expertWithAccess('email', email);
+  let x = await expertWithAccess('email', email);
+  if (x && await checkIdentities(x.id)) x = await expertWithAccess('email', email); // the profile just changed hands
   return x ? { role: 'expert', id: x.id, email: x.email, name: x.name, ver: x.tokenVer } : null;
 }
 
@@ -74,6 +76,7 @@ async function setPassword(who, pw) {
   const at = Date.now();
   await db().query('INSERT INTO xd_passwords (who, hash, changed_at) VALUES (?,?,?) ON DUPLICATE KEY UPDATE hash = VALUES(hash), changed_at = VALUES(changed_at)',
     [keyOf(who), await hashPassword(pw), at]);
+  if (who.role === 'expert') await dropBrowsers(who.id); // other browsers' reminders stop; this one subscribes again
   return at;
 }
 
@@ -94,7 +97,10 @@ export async function login(email, password) {
   const who = await whoByEmail(email);
   const row = who ? await passwordRow(who) : null;
   if (!who) await scryptAsync(pw.slice(0, 200), 'x'); // the same work as a real check
-  if (!who || !(await rightPassword(pw, row))) { failed(email); return { error: 'That email or password is not right.' }; }
+  if (!who || !(await rightPassword(pw, row))) {
+    failed(email);
+    return { error: row?.hash === RESET_NEEDED ? 'Please choose a new password: tap "Forgot password".' : 'That email or password is not right.' };
+  }
   fails.delete(email);
   return { who: { ...who, pv: Number(row?.changed_at ?? 0) } };
 }

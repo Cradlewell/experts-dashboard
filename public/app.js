@@ -113,11 +113,18 @@ function useReminders() {
   return { state, turnOn, busy };
 }
 const BELL = html`<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8" /><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0" /></svg>`;
-const RemindCard = ({ turnOn, busy }) => html`<div class="remind" role="region" aria-label="Session reminders">
-  <span class="bell">${BELL}</span>
-  <div class="grow"><b>Get a reminder before each session</b><span>A notification 10 minutes before it starts, with the Join link.</span></div>
-  <button class="btn" disabled=${busy} onClick=${turnOn}>${busy ? 'Turning on…' : 'Turn on'}</button>
-</div>`;
+// Turn on: our own box first, saying what comes next; the browser's own "Show notifications" box only after Allow.
+function RemindCard({ turnOn, busy }) {
+  const [asking, setAsking] = useState(false);
+  return html`<div class="remind" role="region" aria-label="Session reminders">
+    <span class="bell">${BELL}</span>
+    <div class="grow"><b>Get a reminder before each session</b><span>A notification 10 minutes before it starts, with the Join link.</span></div>
+    <button class="btn" disabled=${busy} onClick=${() => setAsking(true)}>${busy ? 'Turning on…' : 'Turn on'}</button>
+    ${asking && html`<${Ask} good icon=${BELL} title="Session reminders" no="Not now" yes="Allow"
+      text="A notification 10 minutes before each session, with the Join link. Next, your browser asks too: click Allow there."
+      onNo=${() => setAsking(false)} onYes=${() => { setAsking(false); return turnOn(); }} />`}
+  </div>`;
+}
 
 // The bar at the top of the open dashboard: a session starting in the next 10 minutes (checked every 20 seconds).
 const istNow = () => { const d = new Date(Date.now() + 330 * 60e3).toISOString(); return { date: d.slice(0, 10), time: d.slice(11, 16) }; };
@@ -282,6 +289,13 @@ const dashLine = (designation) => {
 };
 const initials = (name) => String(name ?? '').replace(/\./g, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
 const Ico = ({ d }) => html`<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+// A row's open/close button: a soft pill with a chevron that turns over when open. A span when the whole row is the
+// button (the row takes the click), else a button of its own.
+const Tog = ({ open, label, shut = 'Hide', button, ...rest }) => {
+  const inner = html`${open ? shut : label}<${Ico} d=${ICONS.up} />`;
+  return button ? html`<button type="button" class=${`tog${open ? ' open' : ''}`} aria-expanded=${open} ...${rest}>${inner}</button>`
+    : html`<span class=${`tog${open ? ' open' : ''}`} aria-hidden="true">${inner}</span>`;
+};
 const ICONS = {
   lock: html`<rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /><path d="M12 15v2" />`,
   out: html`<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 17l-5-5 5-5" /><path d="M5 12h11" />`,
@@ -343,17 +357,18 @@ function Shell({ me, line, nav, page, go, title, signOut, children }) {
   </div>`;
 }
 
-// "Are you sure?" as a real dialog: Esc or the first button closes it.
-function Ask({ title, text, no, yes, onYes, onNo }) {
+// "Are you sure?" as a real dialog: Esc or the first button closes it. Red Yes unless good (then blue).
+function Ask({ title, text, no, yes, onYes, onNo, good, icon }) {
   const ref = useRef();
   const [busy, setBusy] = useState(false);
   useEffect(() => { ref.current.showModal(); }, []);
   return html`<dialog class="ask" ref=${ref} aria-labelledby="ask-t" onCancel=${(e) => { e.preventDefault(); onNo(); }}>
+    ${icon && html`<span class="askico">${icon}</span>`}
     <h2 id="ask-t">${title}</h2>
     <p>${text}</p>
     <div class="row end">
       <button class="btn2" onClick=${onNo}>${no}</button>
-      <button class="btn bad" disabled=${busy} onClick=${async () => { setBusy(true); await onYes(); }}>${yes}</button>
+      <button class=${good ? 'btn' : 'btn bad'} disabled=${busy} onClick=${async () => { setBusy(true); await onYes(); }}>${yes}</button>
     </div>
   </dialog>`;
 }
@@ -649,7 +664,7 @@ function BookedSlot({ x, h24, onMoved }) {
     <div class="row nowrap">
       <span class="dot bk" aria-hidden="true"></span><b>${calTime(x.start, h24)}</b>
       <span class="tw">${x.group ? `Group class · ${plural(x.people, 'person', 'people')}` : x.client || x.title}</span>
-      <button class="btn2 sm" ...${lockedChange(x, open)} aria-expanded=${open} onClick=${() => setOpen(!open)}>${open ? 'Close' : 'Reschedule'}</button>
+      <${Tog} button open=${open} label="Reschedule" shut="Close" ...${lockedChange(x, open)} onClick=${() => setOpen(!open)} />
     </div>
     ${open && html`<${SessionEdit} x=${x} sessionId=${x.sessionId} whole=${x.group} people=${x.people} what=${x.group ? 'class' : 'session'}
       reload=${() => onMoved(x.sessionId)} onClose=${() => setOpen(false)} />`}
@@ -906,7 +921,7 @@ function Upcoming({ kind, list, today, reload, reset, empty }) {
           ? html`<td><b>${x.title}</b><span class="hint m-only">${plural(booked, 'person', 'people')} booked</span></td><td class="num d-only">${booked}</td>`
           : html`<td class="nw"><b>${x.client}</b></td><td class="nw"><${Phone} n=${x.phone} /></td><td>${typeOf(x.title)}</td><${SessCell} x=${x} />`}
         <td class=${group ? 'gapl' : ''}><${LinkSmall} link=${x.link} /></td>
-        <td class="nw end"><button class="btn2 sm" ...${lockedChange(x, on)} aria-expanded=${on} onClick=${() => flipEdit(k)}>${on ? 'Close' : 'Change'}</button></td>
+        <td class="nw end"><${Tog} button open=${on} label="Change" shut="Close" ...${lockedChange(x, on)} onClick=${() => flipEdit(k)} /></td>
       </tr>
       ${on && html`<tr class="detail"><td colspan=${group ? 6 : 8}>
         <${SessionEdit} x=${x} sessionId=${group ? x.sessionId : x.id} whole=${group} people=${booked} what=${group ? 'class' : 'session'} reload=${reload} onClose=${() => flipEdit(k)} /></td></tr>`}`;
@@ -1064,7 +1079,7 @@ function ClassesDone({ list, today, reload, empty, reset }) {
             <td><button class="plain" aria-expanded=${isOpen}>${c.title}</button><span class="hint m-only">${c.counts.total} booked · ${counts(c.counts)}</span></td>
             <td class="num d-only">${c.counts.total}</td>
             ${cell(c.counts.present, 'pos')}${cell(c.counts.absent, 'neg')}
-            <td class="nw end d-only"><span class="btn2 sm" aria-hidden="true">${isOpen ? 'Hide' : 'See people'}</span></td>
+            <td class="nw end d-only"><${Tog} open=${isOpen} label="See people" /></td>
           </tr>
           ${isOpen && html`<tr class="detail"><td colspan="7"><${People} people=${c.people} reload=${reload} /></td></tr>`}`;
       })}</tbody></table></div>${pager.bar}`;
@@ -1119,7 +1134,7 @@ function Clients({ list, today, reload, what, tabs }) {
             <td class="nw d-only"><${Phone} n=${c.phone} /></td>
             <td class="num d-only">${c.booked}</td><td class="num d-only">${c.present > 0 ? html`<span class="pos">${c.present}</span>` : 0}</td><td class="num d-only">${c.absent > 0 ? html`<span class="neg">${c.absent}</span>` : 0}</td>
             <td class="gapl nw d-only">${at(done ? c.last : c.next)}</td>
-            <td class="nw end"><span class="btn2 sm" aria-hidden="true">${isOpen ? 'Hide' : 'Sessions'}</span></td>
+            <td class="nw end"><${Tog} open=${isOpen} label="Sessions" /></td>
           </tr>
           ${isOpen && html`<tr class="detail"><td colspan="7"><${ClientSessions} c=${c} today=${today} reload=${reload} group=${what === 'group classes'} /></td></tr>`}`;
       })}</tbody></table></div>`}</div>`;
@@ -1146,7 +1161,7 @@ function ClientSessions({ c, today, reload, group }) {
       <tbody>${next.map((s) => html`<tr class=${editing(s.id) ? 'open' : ''}>
         <${DateTime} x=${s} date=${fmtDate(s.date)} />
         <td>${s.title}${sessOf(s) && html`<span class="hint">${sessOf(s).slice(3)}</span>`}</td>
-        <td class="nw end"><button class="btn2 sm" ...${lockedChange(s, editing(s.id))} aria-expanded=${editing(s.id)} onClick=${() => flipEdit(s.id)}>${editing(s.id) ? 'Close' : 'Change'}</button></td>
+        <td class="nw end"><${Tog} button open=${editing(s.id)} label="Change" shut="Close" ...${lockedChange(s, editing(s.id))} onClick=${() => flipEdit(s.id)} /></td>
       </tr>
       ${editing(s.id) && html`<tr class="detail"><td colspan="4">
         ${group && html`<p class="muted">Only for ${c.name}: moving it moves her into the class at that time, if there is one.</p>`}

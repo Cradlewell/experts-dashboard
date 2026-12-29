@@ -10,6 +10,7 @@ import { nav } from '../lib/tabs.mjs';
 import { allExperts } from './experts.mjs';
 import { connectionsOf, connectionsByPro } from './connect.mjs';
 import { calKeysByPro } from './calsched.mjs';
+import { dropBrowsers } from './identity.mjs';
 import { appForServices } from '../lib/links.mjs';
 
 const PAST_DAYS = 60, NEXT_DAYS = 60;
@@ -172,17 +173,22 @@ export async function changeSession(me, { sessionId, whole, date, start, end, me
     const before = slot(rows[0]), after = { date, start, end, meetUrl: link };
     if (JSON.stringify(before) === JSON.stringify(after)) return { people: rows.length, same: true };
     for (const r of rows) {
-      await q.query(`UPDATE sessions SET date = ?, start = ?, end = ?, data = JSON_SET(data, '$.meetUrl', ?) WHERE id = ? AND pro_id = ?`, [date, start, end, link, r.id, me.id]);
+      // A link the expert typed (not the one the dashboard made) is theirs: xdLink off, so it is never replaced.
+      await q.query(`UPDATE sessions SET date = ?, start = ?, end = ?, data = JSON_SET(data, '$.meetUrl', ?,
+        '$.xdLink', IF(JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) <=> ?, COALESCE(JSON_EXTRACT(data, '$.xdLink'), CAST('false' AS JSON)), CAST('false' AS JSON)))
+        WHERE id = ? AND pro_id = ?`, [date, start, end, link, link, r.id, me.id]);
     }
     await note(q, me, 'change', rows, before, after);
     return { people: rows.length };
   });
 }
 
-// Cancel a session (or with whole, a whole group class). The app's own way: status 'cancelled'.
-export async function cancelSession(me, { sessionId, whole }) {
+// Cancel a session (or with whole, a whole group class). The app's own way: status 'cancelled'. Only until an hour
+// before it starts, like a change.
+export async function cancelSession(me, { sessionId, whole }, now = nowIST()) {
   return inTx(async (q) => {
     const rows = await targets(me, sessionId, whole, q);
+    if (!canChange(rows[0].date, rows[0].start, now)) throw fail(400, `A session can be cancelled only until ${CHANGE_BEFORE / 60} hour before it starts.`);
     for (const r of rows) await q.query(`UPDATE sessions SET status = 'cancelled' WHERE id = ? AND pro_id = ?`, [r.id, me.id]);
     await note(q, me, 'cancel', rows, slot(rows[0]), null);
     return { people: rows.length };
@@ -198,16 +204,18 @@ export async function addSession(me, { sessionId, date, start, end, meetUrl }, n
     const [[src]] = await q.query(`SELECT ${COLS} FROM sessions WHERE id = ? AND pro_id = ?`, [String(sessionId ?? ''), me.id]);
     if (!src) throw fail(404, 'Session not found.');
     const data = json(src.data);
-    let url = link;
+    let url = link, xdLink = false;
     if (!url && data.group === true) {
       const [[same]] = await q.query(
-        `SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) AS url FROM sessions WHERE pro_id = ? AND service_id = ? AND date = ? AND start = ? AND status <> 'cancelled' LIMIT 1`,
+        `SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) AS url, JSON_EXTRACT(data, '$.xdLink') = true AS xd FROM sessions
+         WHERE pro_id = ? AND service_id = ? AND date = ? AND start = ? AND status <> 'cancelled' LIMIT 1`,
         [me.id, src.service_id, date, start]);
-      url = same?.url ?? '';
+      url = same?.url ?? ''; xdLink = !!Number(same?.xd);
     }
-    const { seq, of, ...rest } = data;
+    // Not copied: the source's Join link, its Cal.com booking and whose link it was (this is a new session).
+    const { seq, of, joinUrl, calUid, xdLink: _x, ...rest } = data;
     const row = { ...src, id: `CW-S-XD${Date.now().toString(36).toUpperCase()}${randomInt(100, 999)}`, date, start, end,
-      status: ['cancelled', 'completed'].includes(src.status) ? 'confirmed' : src.status, data: { ...rest, meetUrl: url, extra: true, addedBy: 'experts-dashboard' } };
+      status: ['cancelled', 'completed'].includes(src.status) ? 'confirmed' : src.status, data: { ...rest, meetUrl: url, xdLink, extra: true, addedBy: 'experts-dashboard' } };
     await q.query(`INSERT INTO sessions (${COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       [row.id, row.booking_id, row.customer_id, row.pro_id, row.service_id, row.title, row.date, row.start, row.end, row.mode, row.status, JSON.stringify(row.data)]);
     await note(q, me, 'add', [row], null, slot(row));
@@ -252,6 +260,7 @@ export async function setAccess(owner, proId, enabled) {
      ON DUPLICATE KEY UPDATE token_ver = IF(VALUES(enabled) = 0, token_ver + 1, token_ver), enabled = VALUES(enabled),
        updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`,
     [proId, enabled ? 1 : 0, enabled ? 0 : 1, owner.email, Date.now()]);
+  if (!enabled) await dropBrowsers(proId); // their reminders stop too (an unblocked expert turns them on again)
 }
 
 // Sessions experts changed, cancelled or added in the last 30 days (and any not yet handled), newest first.

@@ -170,6 +170,13 @@ const REMINDERS = `CREATE TABLE IF NOT EXISTS xd_reminders (
   INDEX (date)
 )`;
 
+// The email each expert profile had when last seen (server/identity.mjs): a new email means a new person.
+const IDENTITY = `CREATE TABLE IF NOT EXISTS xd_identity (
+  pro_id VARCHAR(20) NOT NULL PRIMARY KEY,
+  email VARCHAR(190) NOT NULL,
+  seen_at BIGINT NOT NULL
+)`;
+
 // Browser notifications (server/push.mjs): each browser an expert turned reminders on in, the notifications sent (one
 // per expert and start time) and the server's own key pair (the private key sealed with XD_SECRET).
 const PUSH = [`CREATE TABLE IF NOT EXISTS xd_push_subs (
@@ -223,6 +230,8 @@ export async function connect() {
   catch (e) { ok.links = false; console.log(`Meeting links off: cannot make the xd_links and xd_busy tables (${e.code ?? e.message}). See the README, "Database user".`); }
   try { await db().query(REMINDERS); ok.reminders = true; }
   catch (e) { ok.reminders = false; console.log(`Expert reminders off: cannot make the xd_reminders table (${e.code ?? e.message}). See the README, "Database user".`); }
+  try { await db().query(IDENTITY); ok.identity = true; }
+  catch (e) { ok.identity = false; console.log(`Email-change check off: cannot make the xd_identity table (${e.code ?? e.message}). See the README, "Database user".`); }
   try { for (const sql of PUSH) await db().query(sql); ok.push = true; }
   catch (e) { ok.push = false; console.log(`Browser notifications off: cannot make the xd_push_ tables (${e.code ?? e.message}). See the README, "Database user".`); }
   return ok;

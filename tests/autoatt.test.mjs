@@ -59,6 +59,16 @@ test('two people who fit the same name: neither is matched', () => {
   assert.deepEqual(r.absent, ['a', 'b']);
 });
 
+test('a family who shares the expert\'s first name is not left out as the expert', () => {
+  const nehaFamily = [{ sessionId: 'n1', name: 'Neha Reddy', email: 'nreddy@x.co' }];
+  // By email: always that family, whatever the name.
+  assert.deepEqual(matchPeople(nehaFamily, [{ name: 'Neha', email: 'nreddy@x.co', minutes: 50 }], { host }).present, ['n1']);
+  // By name (Google Meet has no emails): the expert joined by email, the family by name.
+  assert.deepEqual(matchPeople(nehaFamily, [{ name: 'Neha R', email: 'neha@x.co', minutes: 60 }, { name: 'Neha Reddy', minutes: 50 }], { host }).present, ['n1']);
+  // A name that fits nobody booked but fits the expert is still left out.
+  assert.equal(matchPeople(booked, [{ name: 'Neha R', minutes: 60 }], { host }).joined.length, 0);
+});
+
 test('nobody joined: everyone booked is absent', () => {
   assert.deepEqual(matchPeople(booked, [{ name: 'Neha', email: 'neha@x.co', minutes: 30 }], { host }).absent, ['s1', 's2', 's3']);
 });

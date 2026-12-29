@@ -81,7 +81,7 @@ async function scheduleOf(me, { cached = false } = {}) {
   const id = ev.scheduleId ?? acc.defaultScheduleId ?? (await call(k.key, '/schedules/default', { version: '2024-06-11' }))?.id;
   const s = (list ?? []).find((x) => x.id === id);
   if (!s) throw fail(502, 'Could not find the Cal.com schedule your event uses.');
-  const r = { schedule: s, event: ev, key: k.key, own: k.own };
+  const r = { schedule: s, event: ev, key: k.key, own: k.own, username: link.username, defaultScheduleId: acc.defaultScheduleId ?? null };
   for (const [key, v] of schedCache) if (Date.now() - v.at >= SCHED_KEEP) schedCache.delete(key);
   schedCache.set(ck, { at: Date.now(), r });
   return r;
@@ -108,6 +108,15 @@ export async function saveCalHours(me, hours, overrides, check, length) {
   forget(me); // whatever happens next, My times reads Cal.com again
   if (!r.schedule) throw fail(400, 'The Cradlewell team has not added your Cal.com key yet. Change your hours in Cal.com.');
   const s = r.schedule;
+  // The shared Cradlewell key (several experts' events on one account): only a schedule no other event uses, so
+  // saving here never changes another expert's hours.
+  if (!r.own) {
+    const all = await call(r.key, `/event-types?${new URLSearchParams({ username: r.username })}`, { version: '2026-06-12' });
+    const uses = (e) => e.scheduleId ?? r.defaultScheduleId;
+    if (!r.event.scheduleId || (Array.isArray(all) ? all : []).some((e) => e?.id !== r.event.id && uses(e) === s.id)) {
+      throw fail(400, 'Your event shares its Cal.com schedule with other events on the Cradlewell account, so saving here would change their hours too. Ask the Cradlewell team to give your event its own schedule, or change your hours in Cal.com.');
+    }
+  }
   if (check) await check({ hours: calWeekToHours(s.availability), overrides: calOverridesOut(s.overrides), timeZone: s.timeZone });
   await call(r.key, `/schedules/${r.schedule.id}`, { method: 'PATCH', version: '2024-06-11', body: { availability: hoursToCalWeek(hours), overrides: overridesToCal(overrides) } });
   const ev = eventOut(r.event);

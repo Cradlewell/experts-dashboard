@@ -8,6 +8,8 @@
   --bg: #F7F8FB; --card: #FFFFFF; --raised: #F1F3F8; --line: rgba(28, 29, 43, .09); --field: rgba(28, 29, 43, .16);
   --text: #1C1D2B; --text-2: #4B4D5E; --muted: #6A6C7C;
   --accent: #4B69D1; --accent-dark: #3D57B0; --accent-soft: #EDF0FA;
+  /* buttons: #378ADD, a deeper step for hover */
+  --btn: #378ADD; --btn-dark: #2A72C0; --btn-ink: #1F5FA8;
   --red: #B4232C; --red-ink: #9B1C24; --red-bg: #FCECEC; --green: #1D6B3E; --green-bg: #E4F3E8; --amber: #7A4B00; --amber-bg: #FFF6E0;
   --ease: cubic-bezier(.22, 1, .36, 1);
   --shadow-sm: 0 1px 2px rgba(28, 29, 43, .05);
@@ -23,19 +25,15 @@ b { font-weight: 600; }
 /* Figures only: Inter's tabular setting also widens hyphens, so never on running text. */
 .num, .slot b { font-variant-numeric: tabular-nums; }
 
-/* buttons */
-.btn, .btn2 { min-height: 40px; padding: 0 16px; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap;
-  display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
-.btn { border: 0; background: var(--accent); color: #fff; }
-.btn:hover { background: var(--accent-dark); }
-.btn2 { border: 1px solid var(--field); background: var(--card); color: var(--text); box-shadow: var(--shadow-sm); }
-.btn2:hover { background: var(--raised); }
-.btn2.danger { color: var(--red-ink); }
-.btn2.danger:hover { background: var(--red-bg); }
-.btn.bad { background: var(--red); }
-.btn.bad:hover { background: var(--red-ink); }
-.btn:disabled, .btn2:disabled, .seg button:disabled { opacity: .45; cursor: not-allowed; }
-.btn:disabled:hover { background: var(--accent); } .btn.bad:disabled:hover { background: var(--red); } .btn2:disabled:hover { background: var(--card); }
+/* buttons: solid #378ADD pills with white text, a deeper blue on hover. Red for the ones that remove or sign out. */
+.btn, .btn2 { min-height: 40px; padding: 0 18px; border: 1px solid transparent; border-radius: 999px; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none; }
+.btn, .btn2 { background: var(--btn); color: #fff; box-shadow: 0 1px 2px rgba(31, 95, 168, .3), inset 0 1px 0 rgba(255, 255, 255, .14); }
+.btn:hover, .btn2:hover { background: var(--btn-dark); box-shadow: 0 4px 12px rgba(55, 138, 221, .35), inset 0 1px 0 rgba(255, 255, 255, .14); }
+.btn.bad, .btn2.danger { background: var(--red); box-shadow: 0 1px 2px rgba(155, 28, 36, .3), inset 0 1px 0 rgba(255, 255, 255, .14); }
+.btn.bad:hover, .btn2.danger:hover { background: var(--red-ink); box-shadow: 0 4px 12px rgba(180, 35, 44, .28); }
+.btn:disabled, .btn2:disabled, .seg button:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+:is(.btn, .btn2):disabled:hover { background: var(--btn); box-shadow: none; } :is(.btn.bad, .btn2.danger):disabled:hover { background: var(--red); }
 
 /* fields */
 .in { min-height: 44px; width: 100%; border: 1px solid var(--field); border-radius: 10px; padding: 0 12px; font-size: 15px; background: var(--card); }
@@ -128,21 +126,23 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .top h1 { font-size: 28px; font-weight: 600; line-height: 1.2; letter-spacing: -.01em; margin-bottom: 4px; } .top p { color: var(--muted); font-size: 14px; }
 
 /* sub-tabs and filters: one segmented control */
-.subtabs { display: inline-flex; flex-wrap: wrap; align-self: flex-start; gap: 4px; padding: 4px; border-radius: 12px; background: #E9ECF3; }
-.subtabs button { min-height: 36px; padding: 0 16px; border: 0; border-radius: 8px; background: none; color: var(--text-2); font-size: 14px; font-weight: 500; cursor: pointer; }
-.subtabs button:hover { color: var(--text); background: rgba(255, 255, 255, .6); }
-.subtabs button.on { background: var(--card); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(28, 29, 43, .1), 0 0 0 1px var(--line); }
+/* The chosen tab solid #378ADD, the others white. */
+.subtabs { display: inline-flex; flex-wrap: wrap; align-self: flex-start; gap: 8px; }
+.subtabs button { min-height: 36px; padding: 0 16px; border: 1px solid var(--field); border-radius: 999px; background: var(--card); color: var(--text-2); font-size: 14px; font-weight: 500; cursor: pointer; box-shadow: var(--shadow-sm); }
+.subtabs button:hover { color: var(--btn-ink); border-color: var(--btn); }
+.subtabs button.on, .subtabs button.on:hover { background: var(--btn); border-color: var(--btn); color: #fff; font-weight: 600; box-shadow: 0 2px 8px rgba(55, 138, 221, .3); }
+.subtabs button.on .n { background: rgba(255, 255, 255, .25); color: #fff; }
 .subtabs.small button { min-height: 32px; padding: 0 12px; font-size: 13px; }
-.subtabs .n { display: inline-block; min-width: 20px; margin-left: 4px; padding: 0 4px; border-radius: 6px; background: var(--red-bg); color: var(--red-ink); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+.subtabs .n { display: inline-block; min-width: 20px; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: var(--red-bg); color: var(--red-ink); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
 .subtabs .n.plain-n { background: var(--raised); color: var(--text-2); }
 
 /* overview figures */
 /* The Overview: period tabs, the dates, four counts with icons, then the sessions in that time. */
 .periods { display: flex; flex-direction: column; gap: 12px; }
-.ptabs { display: flex; flex-wrap: wrap; gap: 4px; }
-.ptabs button { min-height: 40px; padding: 0 20px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: 15px; font-weight: 500; cursor: pointer; }
-.ptabs button:hover { color: var(--text); }
-.ptabs button.on { background: #ECEEF2; color: var(--text); font-weight: 600; }
+.ptabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.ptabs button { min-height: 40px; padding: 0 20px; border: 1px solid var(--field); border-radius: 999px; background: var(--card); color: var(--text-2); font-size: 15px; font-weight: 500; cursor: pointer; box-shadow: var(--shadow-sm); }
+.ptabs button:hover { color: var(--btn-ink); border-color: var(--btn); }
+.ptabs button.on, .ptabs button.on:hover { background: var(--btn); border-color: var(--btn); color: #fff; font-weight: 600; box-shadow: 0 2px 8px rgba(55, 138, 221, .3); }
 .pdate { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 15px; }
 .pdate .sico { width: auto; height: auto; background: none; color: var(--muted); }
 .ocards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px; }
@@ -205,7 +205,14 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .t tr.open td { background: var(--accent-soft); border-bottom-color: transparent; }
 .t tr.detail > td { padding: 4px 16px 16px; background: var(--accent-soft); }
 .t tr.detail .t { background: var(--card); }
-.btn.sm, .btn2.sm { min-height: 32px; padding: 0 12px; font-size: 13px; }
+.btn.sm, .btn2.sm { min-height: 32px; padding: 0 14px; font-size: 13px; }
+/* A row's open/close button (Sessions, See people, Change): a solid #378ADD pill, its chevron turns over when open. */
+.tog { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px 0 14px; border: 1px solid transparent; border-radius: 999px;
+  background: var(--btn); color: #fff; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; box-shadow: 0 1px 2px rgba(31, 95, 168, .3); }
+.tog svg { width: 16px; height: 16px; transform: rotate(180deg); }
+.t tr.click:hover .tog, button.tog:hover:not(:disabled), .tog.open { background: var(--btn-dark); }
+.tog.open svg { transform: none; }
+.tog:disabled { opacity: .45; cursor: not-allowed; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .toolbar:empty { display: none; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; margin-left: auto; }
@@ -222,9 +229,9 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
 .pager select.in { width: auto; min-height: 36px; padding: 0 8px; font-size: 14px; }
 .pages { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
-.pg { min-width: 36px; min-height: 36px; padding: 0 10px; border: 1px solid var(--field); border-radius: 8px; background: var(--card); font-size: 13px; font-weight: 600; color: var(--text-2); cursor: pointer; font-variant-numeric: tabular-nums; }
+.pg { min-width: 36px; min-height: 36px; padding: 0 10px; border: 1px solid var(--field); border-radius: 999px; background: var(--card); font-size: 13px; font-weight: 600; color: var(--text-2); cursor: pointer; font-variant-numeric: tabular-nums; }
 .pg:hover:not(:disabled) { background: var(--raised); color: var(--text); }
-.pg.on, .pg.on:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pg.on, .pg.on:hover { background: var(--btn); border-color: var(--btn); color: #fff; box-shadow: 0 2px 8px rgba(55, 138, 221, .35); }
 .pg:disabled { opacity: .45; cursor: not-allowed; }
 .pages .gap { min-width: 20px; text-align: center; color: var(--muted); }
 .plain { padding: 0; border: 0; background: none; font-weight: 600; text-align: left; cursor: pointer; }
@@ -232,7 +239,7 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* attendance */
-.seg { display: inline-flex; border: 1px solid var(--field); border-radius: 10px; overflow: hidden; box-shadow: var(--shadow-sm); }
+.seg { display: inline-flex; border: 1px solid var(--field); border-radius: 999px; overflow: hidden; box-shadow: var(--shadow-sm); }
 .seg button { min-height: 36px; padding: 0 12px; border: 0; background: var(--card); color: var(--text-2); font-size: 13px; font-weight: 600; cursor: pointer; border-right: 1px solid var(--field); }
 .seg button:last-child { border-right: 0; }
 .seg button:hover:not(:disabled) { background: var(--raised); }
@@ -240,8 +247,9 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .seg button.in-on:disabled, .seg button.out-on:disabled { opacity: 1; cursor: default; }
 
 /* dialog and messages */
-.ask { width: min(400px, calc(100vw - 32px)); padding: 24px; border: 0; border-radius: 16px; box-shadow: 0 16px 40px rgba(28, 29, 43, .22); color: var(--text); }
+.ask { width: min(400px, calc(100vw - 32px)); padding: 24px; border: 0; background: var(--card); border-radius: 16px; box-shadow: 0 16px 40px rgba(28, 29, 43, .22); color: var(--text); }
 .ask::backdrop { background: rgba(28, 29, 43, .45); }
+.askico { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 14px; border-radius: 12px; background: #E3EFFB; color: var(--btn); }
 .ask h2 { font-size: 18px; font-weight: 600; margin-bottom: 8px; } .ask p { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); padding: 12px 16px; border-radius: 12px; background: var(--text); color: #fff; font-size: 14px; box-shadow: 0 8px 24px rgba(28, 29, 43, .2); z-index: 10; }
 .toast.bad { background: var(--red-ink); }
@@ -288,11 +296,12 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 }
 /* Touch screens: every control at least 44px tall. */
 @media (pointer: coarse) {
-  .btn, .btn2, .nb, .subtabs button, .seg button, .pg { min-height: 44px; }
+  .btn, .btn2, .nb, .subtabs button, .seg button, .pg, button.tog { min-height: 44px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .btn, .btn2, .nb, .subtabs button, .seg button, .pg, .t tr.click td { transition: background-color .15s var(--ease), color .15s var(--ease), box-shadow .15s var(--ease), transform .12s var(--ease); }
-  .btn:active:not(:disabled), .btn2:active:not(:disabled), .seg button:active:not(:disabled) { transform: scale(.98); }
+  .btn, .btn2, .nb, .subtabs button, .seg button, .pg, .t tr.click td, .tog, .ptabs button { transition: background-color .15s var(--ease), color .15s var(--ease), border-color .15s var(--ease), box-shadow .15s var(--ease), transform .12s var(--ease); }
+  .tog svg { transition: transform .25s var(--ease); }
+  .btn:active:not(:disabled), .btn2:active:not(:disabled), .seg button:active:not(:disabled), button.tog:active:not(:disabled) { transform: scale(.97); }
   .ask[open] { animation: rise .2s var(--ease); }
   @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 }

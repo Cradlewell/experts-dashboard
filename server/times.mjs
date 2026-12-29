@@ -170,7 +170,8 @@ export async function addLeave(me, body, now = nowIST()) {
 
 export async function removeLeave(me, id) {
   ownCalendar(me);
-  const [r] = await db().query('DELETE FROM leaves WHERE id = ? AND pro_id = ?', [Number(id) || 0, me.id]);
+  // Only leave as this page adds it: kind 'leave', not over yet. 'absence' rows and past leave stay as the app wrote them.
+  const [r] = await db().query("DELETE FROM leaves WHERE id = ? AND pro_id = ? AND kind = 'leave' AND to_date >= ?", [Number(id) || 0, me.id, nowIST().date]);
   if (!r.affectedRows) throw fail(404, 'Leave not found.');
   await bump();
 }

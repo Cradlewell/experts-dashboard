@@ -150,8 +150,9 @@ async function meetJoined(code, from, to, token) {
 // --- the check, every few minutes -----------------------------------------------------------------------------
 const at = (date, time) => Date.parse(`${date}T${time}:00+05:30`);
 
-// The meetings that ended in the last 2 days and are due a look: one per group class (everyone booked into it) or
-// per 1-to-1 session.
+// The meetings that ended in the last 2 days and are due a look: one per group class (everyone booked into it with the
+// same link) or per 1-to-1 session. Families in one class with different links (one given another meeting) are looked
+// up each in their own meeting, never in someone else's; a family with no link is left to the expert.
 // on(proId, app): whether that expert's meetings on that app can be read.
 async function due(now, on) {
   const today = nowIST(new Date(now)).date;
@@ -167,12 +168,11 @@ async function due(now, on) {
   for (const r of rows) {
     if (now < at(r.date, r.end) + WAIT) continue;
     const data = json(r.data);
-    const mkey = data.group === true ? `g|${r.service_id}|${r.date}|${r.start}` : `s|${r.id}`;
-    const k = `${r.pro_id}|${mkey}`;
-    if (!meetings.has(k)) meetings.set(k, { proId: r.pro_id, mkey, meeting: null, from: at(r.date, r.start) - 60 * 60e3, to: at(r.date, r.end), host: { name: r.pro_name, email: r.pro_email }, booked: [], prev: prev.get(k) });
-    const m = meetings.get(k);
     const link = meetingOf(data.meetUrl);
-    if (!m.meeting && link && on(r.pro_id, link.app)) m.meeting = link;
+    const mkey = data.group === true ? `g|${r.service_id}|${r.date}|${r.start}|${link ? `${link.app}:${link.id}` : '-'}` : `s|${r.id}`;
+    const k = `${r.pro_id}|${mkey}`;
+    if (!meetings.has(k)) meetings.set(k, { proId: r.pro_id, mkey, meeting: link && on(r.pro_id, link.app) ? link : null, from: at(r.date, r.start) - 60 * 60e3, to: at(r.date, r.end), host: { name: r.pro_name, email: r.pro_email }, booked: [], prev: prev.get(k) });
+    const m = meetings.get(k);
     m.booked.push({ sessionId: r.id, customerId: r.customer_id, name: r.client ?? '', email: r.client_email ?? '', att: r.att });
   }
   return [...meetings.values()].filter((m) => {

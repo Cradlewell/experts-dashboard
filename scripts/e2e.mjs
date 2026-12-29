@@ -79,6 +79,7 @@ try {
   // Forgot password: a link by email, a new password, then sign in with it
   check('forgot, unknown email: same answer, no mail', (await call('/api/auth/forgot', { body: { email: 'nobody@example.com' } })).status === 200 && outbox.length === n);
   check('forgot: bad email refused', (await call('/api/auth/forgot', { body: { email: 'nope' } })).status === 400);
+  check('forgot: a look-alike email (accented) gets no mail', (await call('/api/auth/forgot', { body: { email: 'neha@exämple.com' } })).status === 200 && outbox.length === n);
   check('forgot: Neha gets a link', (await call('/api/auth/forgot', { body: { email: 'Neha@example.com' } })).status === 200 && outbox.length === n + 1 && outbox.at(-1).to === 'neha@example.com');
   const token = /#reset=([\w-]+)/.exec(outbox.at(-1).text)?.[1];
   check('the link goes to this site (not one from the request), with a long token', /http:\/\/localhost:\d+\/#reset=/.test(outbox.at(-1).text) && token?.length >= 40);
@@ -147,6 +148,8 @@ try {
     await db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES ('CW-S-SOON', 'CW-BK-SOON', 'CW-C-9001', 'CW-E-101', 'prenatal-yoga', 'Private Yoga Session', ?, ?, ?, 'online', 'confirmed', '{"private": true}')`,
       [n.date, n.time, nowIST(new Date(soon.getTime() + 45 * 60e3)).time]);
     check('change refused within an hour of the start', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: 'CW-S-SOON', date: moveTo, start: '10:00', end: '11:00' } })).status === 400);
+    check('cancel refused within an hour of the start too', (await call('/api/expert/session/cancel', { cookie: neha, body: { sessionId: 'CW-S-SOON' } })).status === 400
+      && (await db().query("SELECT status FROM sessions WHERE id = 'CW-S-SOON'"))[0][0].status === 'confirmed');
     check('the page knows it cannot be changed', [...(await call('/api/expert', { cookie: neha })).json.oneToday, ...(await call('/api/expert', { cookie: neha })).json.oneUpcoming].find((x) => x.id === 'CW-S-SOON')?.canChange === false);
     await db().query("DELETE FROM sessions WHERE id = 'CW-S-SOON'");
   }
@@ -243,9 +246,10 @@ try {
     check('Connect when signed out: back to sign in', (await go('/api/expert/connect/zoom')).headers.get('location') === '/');
     check('the owner cannot connect', (await go('/api/expert/connect/zoom', owner)).headers.get('location') === '/');
     const z = await begin('zoom');
-    check('Connect Zoom: off to Zoom with a state, and a Lax cookie only for the way back',
+    check('Connect Zoom: off to Zoom with a state, and a Lax __Host- cookie for the way back (no other site can set it)',
       z.r.status === 302 && z.loc.origin === 'https://zoom.us' && z.loc.searchParams.get('client_id') === 'test-zoom-id' && z.loc.searchParams.get('redirect_uri') === `${base}/api/oauth/zoom/callback`
-      && /SameSite=Lax/.test(z.r.headers.get('set-cookie')) && /Path=\/api\/oauth/.test(z.r.headers.get('set-cookie')) && /HttpOnly/.test(z.r.headers.get('set-cookie')));
+      && /^__Host-xd_oauth=/.test(z.r.headers.get('set-cookie')) && /SameSite=Lax/.test(z.r.headers.get('set-cookie')) && /Path=\/;/.test(z.r.headers.get('set-cookie'))
+      && /Secure/.test(z.r.headers.get('set-cookie')) && /HttpOnly/.test(z.r.headers.get('set-cookie')));
     const tokenCalls = [];
     fake['https://zoom.us/oauth/token'] = (u, init) => {
       const b = new URLSearchParams(init.body);
@@ -255,6 +259,8 @@ try {
     };
     fake['https://api.zoom.us/v2/users/me'] = () => [200, { email: 'neha.zoom@example.com' }];
     check('way back without the cookie: refused', await back('zoom', { code: 'c1', state: z.state }) === '/?connect=zoom-expired#overview');
+    check('way back with a plain xd_oauth cookie (one another *.cradlewell.com site could set): refused',
+      await back('zoom', { code: 'c1', state: z.state }, z.nonce.replace('__Host-', '')) === '/?connect=zoom-expired#overview');
     check('way back with a forged state: refused', await back('zoom', { code: 'c1', state: `e30.${z.state.split('.')[1]}` }, z.nonce) === '/?connect=zoom-expired#overview');
     check('a Zoom state does not work for Google', await back('meet', { code: 'c1', state: z.state }, z.nonce) === '/?connect=meet-expired#overview');
     check('Zoom connected', await back('zoom', { code: 'c1', state: z.state }, z.nonce) === '/?connect=zoom-ok#overview');
@@ -292,7 +298,7 @@ try {
 
     const g = await begin('meet');
     check('Connect Google: offline access, the read-only Meet scope', g.loc.origin === 'https://accounts.google.com' && g.loc.searchParams.get('access_type') === 'offline'
-      && g.loc.searchParams.get('scope').split(' ').includes('https://www.googleapis.com/auth/meetings.space.readonly') && g.loc.searchParams.get('redirect_uri') === `${base}/api/oauth/meet/callback`);
+      && g.loc.searchParams.get('scope').split(' ').includes('https://www.googleapis.com/auth/meetings.space.readonly') && !/freebusy/.test(g.loc.searchParams.get('scope')) && g.loc.searchParams.get('redirect_uri') === `${base}/api/oauth/meet/callback`);
     let scope = 'openid email';
     const idToken = `x.${Buffer.from(JSON.stringify({ email: 'neha@gmail.example' })).toString('base64url')}.y`;
     fake['https://oauth2.googleapis.com/token'] = (u, init) => {
@@ -302,7 +308,7 @@ try {
     check('Google without the Meet box ticked: not connected', await back('meet', { code: 'g1', state: g.state }, g.nonce) === '/?connect=meet-scope#overview');
     const g2 = await begin('meet');
     check('said no at Google', await back('meet', { error: 'access_denied', state: g2.state }, g2.nonce) === '/?connect=meet-denied#overview');
-    scope = 'openid email https://www.googleapis.com/auth/meetings.space.readonly https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy';
+    scope = 'openid email https://www.googleapis.com/auth/meetings.space.readonly https://www.googleapis.com/auth/calendar.events';
     const g3 = await begin('meet');
     check('Google connected', await back('meet', { code: 'g3', state: g3.state }, g3.nonce) === '/?connect=meet-ok#overview');
     view = (await call('/api/expert', { cookie: neha })).json;
@@ -434,7 +440,13 @@ try {
       check('owner removes the key: read only again', (await call('/api/owner/calkey', { cookie: owner, body: { proId: 'CW-E-105', remove: true } })).status === 200
         && (await call('/api/expert/times', { cookie: ritu })).json.editable === false
         && (await call('/api/owner/experts', { cookie: owner })).json.experts.find((x) => x.id === 'CW-E-105').calKey === null);
-    } finally { globalThis.fetch = realFetch3; }
+      // The shared Cradlewell key (CAL_API_KEY): her event uses the account's default schedule, shared with others.
+      process.env.CAL_API_KEY = 'cal_live_ritu123456';
+      patched = null;
+      const sh = await call('/api/expert/times', { cookie: ritu, body: { hours: newHours, overrides: newOv } });
+      check("shared Cal.com key: a schedule other events use is not changed", sh.status === 400 && /own schedule/.test(sh.json?.error ?? '') && patched === null, JSON.stringify(sh.json));
+      delete process.env.CAL_API_KEY;
+    } finally { globalThis.fetch = realFetch3; delete process.env.CAL_API_KEY; }
   }
   await db().query("UPDATE professionals SET cal_url = 'https://cal.com/ritu-birth' WHERE id = 'CW-E-105'");
   const ver = async () => Number((await db().query("SELECT v FROM meta WHERE k = 'version'"))[0][0].v);
@@ -490,11 +502,16 @@ try {
   check('overlapping leave: refused', (await call('/api/expert/leave', { cookie: meera, body: { from: addDays(far, 1) } })).status === 409);
   check('leave removed; not someone else\'s', (await call('/api/expert/leave/remove', { cookie: meera, body: { id: 999999 } })).status === 404
     && (await call('/api/expert/leave/remove', { cookie: meera, body: { id: tm.leaves[0].id } })).status === 200 && (await call('/api/expert/times', { cookie: meera })).json.leaves.length === 0);
+  {
+    const [ins] = await db().query("INSERT INTO leaves (pro_id, from_date, to_date, reason, kind) VALUES ('CW-E-103', ?, ?, 'Admin', 'absence')", [far, far]);
+    check("an 'absence' row written by the admin cannot be removed here", (await call('/api/expert/leave/remove', { cookie: meera, body: { id: ins.insertId } })).status === 404);
+    await db().query('DELETE FROM leaves WHERE id = ?', [ins.insertId]);
+  }
 
   // Her Google connected (as if through Connect Google), Google faked.
   const now = Date.now();
   await db().query(`INSERT INTO xd_connections (pro_id, app, account, scopes, access_enc, refresh_enc, expires_at, status, note, connected_at, updated_at) VALUES ('CW-E-103','meet','meera@gmail.test',?,?,?,?,'ok','',?,?)`,
-    ['openid email https://www.googleapis.com/auth/meetings.space.readonly https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy',
+    ['openid email https://www.googleapis.com/auth/meetings.space.readonly https://www.googleapis.com/auth/calendar.events',
       seal(process.env.XD_SECRET, 'm-access'), seal(process.env.XD_SECRET, 'm-refresh'), now + 36e5, now, now]);
   const mv = (await call('/api/expert', { cookie: meera })).json;
   check('Overview: her Google can make links; Google is her app', mv.me.calendar === 'own' && mv.me.connectApp === 'meet' && mv.connections.meet.links === true);
@@ -507,8 +524,14 @@ try {
     if (u.startsWith(base)) return realFetch(url, init);
     const body = init.body ? JSON.parse(init.body) : null;
     gcal.push({ u, method: init.method ?? 'GET', body, auth: init.headers?.Authorization });
-    if (u.startsWith('https://www.googleapis.com/calendar/v3/freeBusy')) {
-      return new Response(JSON.stringify({ calendars: { primary: { busy: [{ start: `${tomorrow}T12:00:00+05:30`, end: `${tomorrow}T13:00:00+05:30` }] } } }), { status: 200 });
+    if (u.startsWith('https://www.googleapis.com/calendar/v3/calendars/primary/events?') && (init.method ?? 'GET') === 'GET') {
+      // Two pages: her own event, an invite she accepted, one nobody answered, one she declined, a "free" event.
+      const ev = (h, more) => ({ start: { dateTime: `${tomorrow}T${h}:00:00+05:30` }, end: { dateTime: `${tomorrow}T${h}:30:00+05:30` }, ...more });
+      const me = (responseStatus) => ({ organizer: { email: 'x@other.test' }, attendees: [{ email: 'x@other.test' }, { email: 'meera@gmail.test', self: true, responseStatus }] });
+      return new Response(JSON.stringify(/pageToken=p2/.test(u)
+        ? { items: [ev('17', me('declined')), ev('18', { transparency: 'transparent', organizer: { self: true } })] }
+        : { items: [{ start: { dateTime: `${tomorrow}T12:00:00+05:30` }, end: { dateTime: `${tomorrow}T13:00:00+05:30` }, organizer: { self: true } },
+          ev('14', me('accepted')), ev('15', me('needsAction'))], nextPageToken: 'p2' }), { status: 200 });
     }
     if (u.startsWith('https://www.googleapis.com/calendar/v3/calendars/primary/events')) {
       return new Response(JSON.stringify(init.method === 'POST' ? { id: 'ev1', hangoutLink: 'https://meet.google.com/xyz-abcd-efg' } : {}), { status: 200 });
@@ -537,6 +560,18 @@ try {
     const moved = gcal.find((x) => x.method === 'PATCH');
     check('session moved: the meeting moves, the family is told', moved && /events\/ev1\?sendUpdates=all/.test(moved.u) && moved.body.start.dateTime === `${tomorrow}T11:00:00+05:30` && moved.body.end.dateTime === `${tomorrow}T11:45:00+05:30`);
     check('the link stays the same', (await db().query("SELECT data FROM sessions WHERE id = 'CW-S-LINK'"))[0][0].data.meetUrl === 'https://meet.google.com/xyz-abcd-efg');
+    // The session given to another family: the first family's invite is cancelled, the new family gets their own.
+    await db().query("INSERT INTO customers (id, name, mobile, email) VALUES ('CW-C-LNK2','Other Family',NULL,'other.fam@mail.test')");
+    await db().query("UPDATE sessions SET customer_id = 'CW-C-LNK2' WHERE id = 'CW-S-LINK'");
+    gcal.length = 0;
+    await syncLinks();
+    const remade = gcal.find((x) => x.method === 'POST' && x.u.includes('/events'));
+    check('given to another family: the old invite is cancelled, a new one goes to the new family only', gcal.some((x) => x.method === 'DELETE' && /events\/ev1\?sendUpdates=all/.test(x.u))
+      && JSON.stringify(remade?.body.attendees) === '[{"email":"other.fam@mail.test"}]'
+      && (await db().query("SELECT note FROM xd_links WHERE pro_id = 'CW-E-103' AND mkey = 's|CW-S-LINK'"))[0][0].note === 'to:other.fam@mail.test', JSON.stringify(gcal));
+    gcal.length = 0;
+    await syncLinks();
+    check('and then nothing more to do', gcal.length === 0);
     gcal.length = 0;
     await db().query("UPDATE sessions SET status = 'cancelled' WHERE id = 'CW-S-LINK'");
     await syncLinks();
@@ -545,11 +580,27 @@ try {
     v0 = await ver();
     await syncBusy();
     const [busyRows] = await db().query("SELECT date, start, end FROM xd_busy WHERE pro_id = 'CW-E-103'");
-    check('her Google Calendar busy times are kept free for the app (times only), and the app told', JSON.stringify(busyRows) === JSON.stringify([{ date: tomorrow, start: '12:00', end: '13:00' }]) && await ver() === v0 + 1, JSON.stringify(busyRows));
+    check('her Google Calendar busy times are kept free for the app (times only), and the app told', JSON.stringify(busyRows) === JSON.stringify([{ date: tomorrow, start: '12:00', end: '13:00' }, { date: tomorrow, start: '14:00', end: '14:30' }]) && await ver() === v0 + 1, JSON.stringify(busyRows));
+    check('busy times: invites she never answered or declined, and "free" events, do not close her times; all pages read',
+      gcal.filter((x) => /primary\/events\?/.test(x.u)).length === 2 && !busyRows.some((b) => ['15:00', '17:00', '18:00'].includes(b.start)));
     v0 = await ver();
     await syncBusy();
     check('busy times unchanged: the app is not told again', await ver() === v0);
     check('a Cal.com expert gets no links made', !gcal.some((x) => x.body?.summary && !/Meera/.test(x.body.summary)));
+    // A link Meera types herself is hers: the dashboard's meeting is removed and her link is never replaced.
+    await db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES ('CW-S-LNK3','CW-BK-LNK3','CW-C-9001','CW-E-103','lactation','Lactation Consultation',?,'15:00','15:45','online','confirmed',?)`,
+      [tomorrow, JSON.stringify({ seq: 1, of: 1, meetUrl: '' })]);
+    await syncLinks();
+    const d3 = async () => (await db().query("SELECT data FROM sessions WHERE id = 'CW-S-LNK3'"))[0][0].data;
+    const given = (await d3()).meetUrl;
+    const ch3 = (meetUrl) => call('/api/expert/session/change', { cookie: meera, body: { sessionId: 'CW-S-LNK3', date: tomorrow, start: '15:30', end: '16:15', meetUrl } });
+    check('moved keeping the dashboard\'s link: still looked after by the dashboard', (await ch3(given)).status === 200 && (await d3()).xdLink === true);
+    gcal.length = 0;
+    check('her own link typed in', (await ch3('https://zoom.us/j/12345678901')).status === 200 && (await d3()).xdLink === false);
+    await syncLinks();
+    check('her own link: the dashboard\'s meeting removed, her link kept', (await d3()).meetUrl === 'https://zoom.us/j/12345678901'
+      && gcal.some((x) => x.method === 'DELETE') && !gcal.some((x) => x.method === 'POST'), JSON.stringify(gcal));
+    await db().query("DELETE FROM sessions WHERE id = 'CW-S-LNK3'");
   } finally { globalThis.fetch = realFetch; }
 
   check('block Neha', (await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-101', enabled: false } })).status === 200);
@@ -611,6 +662,12 @@ try {
     check('no email on file: also sent to the meeting and marked present', ne.status === 200 && ne.json.url && (await att('CW-S-JN2'))?.marked_by === 'auto:join');
     check('before the Join link opens: said so, not marked', (await call(`/api/join/info?t=${encodeURIComponent(tok(j3))}`)).json.state === 'early'
       && (await call('/api/join', { body: { t: tok(j3) } })).status === 400 && await att('CW-S-JN3') === null);
+    // The session given to another family: the old family's link stops, the new family gets a new one.
+    await db().query("UPDATE sessions SET customer_id = 'CW-C-JN2' WHERE id = 'CW-S-JN3'");
+    await syncJoinLinks();
+    const j3b = await urlOf('CW-S-JN3');
+    check('a session given to another family: the old Join link stops, a new one is written', (await call(`/api/join/info?t=${encodeURIComponent(tok(j3))}`)).status === 404
+      && j3b !== j3 && (await call(`/api/join/info?t=${encodeURIComponent(tok(j3b))}`)).status === 200);
   }
 
   // --- reminder emails to experts, 10 minutes before an online session ---
@@ -709,11 +766,44 @@ try {
 
   // --- the address the sign-in limits count: a made-up X-Forwarded-For does not get around them ---
   {
-    const fake = (xff) => ({ headers: xff ? { 'x-forwarded-for': xff } : {}, socket: { remoteAddress: '10.0.0.9' } });
+    const fake = (xff, peer = '10.0.0.9') => ({ headers: xff ? { 'x-forwarded-for': xff } : {}, socket: { remoteAddress: peer } });
     check('sign-in limits: a made-up X-Forwarded-For is ignored', ipOf(fake('1.2.3.4')) === '10.0.0.9');
     process.env.XD_BEHIND_PROXY = '1';
-    check('behind nginx: the address nginx added (the last one)', ipOf(fake('6.6.6.6, 1.2.3.4')) === '1.2.3.4' && ipOf(fake('')) === '10.0.0.9');
+    check('behind nginx: the address nginx added (the last one)', ipOf(fake('6.6.6.6, 1.2.3.4', '127.0.0.1')) === '1.2.3.4' && ipOf(fake('', '::ffff:127.0.0.1')) === '::ffff:127.0.0.1');
+    check('behind nginx: someone reaching the port directly cannot pick their address', ipOf(fake('1.2.3.4')) === '10.0.0.9');
     delete process.env.XD_BEHIND_PROXY;
+  }
+
+  // --- an expert profile given a new email (a new person): the old password, connections and reminder browsers stop ---
+  {
+    const { setIdentityOn, checkIdentities } = await import('../server/identity.mjs');
+    setIdentityOn(true);
+    await checkIdentities(); // first sight: only noted
+    const ritu = await signIn('ritu@example.com');
+    check('identity: Ritu sets her own password', (await call('/api/me/password', { cookie: ritu, body: { current: 'expert@123', next: 'ritu-pass-1' } })).status === 200);
+    const sub = (id) => db().query("INSERT INTO xd_push_subs (id, pro_id, endpoint, p256dh, auth, created_at) VALUES (?, 'CW-E-105', 'https://fcm.googleapis.com/fcm/send/x', 'k', 'a', 0)", [id.padEnd(64, '0')]);
+    const subs = async () => Number((await db().query("SELECT COUNT(*) n FROM xd_push_subs WHERE pro_id = 'CW-E-105'"))[0][0].n);
+    await sub('a');
+    await db().query("INSERT INTO xd_connections (pro_id, app, account, access_enc, refresh_enc, expires_at, connected_at, updated_at) VALUES ('CW-E-105', 'meet', 'ritu.old@gmail.test', 'x', 'x', 0, 0, 0)");
+    await db().query("UPDATE professionals SET email = 'ritu.new@example.com' WHERE id = 'CW-E-105'");
+    const r1 = await call('/api/auth/login', { body: { email: 'ritu.new@example.com', password: 'ritu-pass-1' } });
+    check('identity: the old password does not open the profile under its new email', r1.status === 400 && /Forgot password/.test(r1.json?.error ?? ''), JSON.stringify(r1.json));
+    check('identity: nor does the default password', (await call('/api/auth/login', { body: { email: 'ritu.new@example.com', password: 'expert@123' } })).status === 400);
+    check("identity: the old person's Google connection and reminder browsers are gone", await subs() === 0
+      && Number((await db().query("SELECT COUNT(*) n FROM xd_connections WHERE pro_id = 'CW-E-105'"))[0][0].n) === 0);
+    const n = outbox.length;
+    await call('/api/auth/forgot', { body: { email: 'ritu.new@example.com' } });
+    const token = /#reset=([\w-]+)/.exec(outbox.at(-1)?.text ?? '')?.[1];
+    check('identity: the new person sets a password with Forgot password, then signs in', outbox.length === n + 1 && (await call('/api/auth/reset', { body: { token, password: 'ritu-new-1' } })).status === 200
+      && !!(await signIn('ritu.new@example.com', 'ritu-new-1')));
+    check('identity: her new password is not taken for a change of hands', await checkIdentities() === 0 && !!(await signIn('ritu.new@example.com', 'ritu-new-1')));
+    await sub('b');
+    await call('/api/me/password', { cookie: await signIn('ritu.new@example.com', 'ritu-new-1'), body: { current: 'ritu-new-1', next: 'ritu-new-2' } });
+    check('a new password: the browsers getting her reminders stop', await subs() === 0);
+    await sub('c');
+    check('blocked: the browsers getting her reminders stop', (await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-105', enabled: false } })).status === 200 && await subs() === 0);
+    await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-105', enabled: true } });
+    setIdentityOn(false);
   }
 
   // --- too many wrong passwords for one email: it waits, even for the right one ---

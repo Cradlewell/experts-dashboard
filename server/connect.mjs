@@ -22,9 +22,10 @@ import { seal, unseal, signed, readSigned } from '../lib/seal.mjs';
 export const MEET_SCOPE = 'https://www.googleapis.com/auth/meetings.space.readonly';
 // Making meetings (a calendar event with a Meet link, the family invited) and reading busy times.
 export const EVENTS_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
-export const FREEBUSY_SCOPE = 'https://www.googleapis.com/auth/calendar.freebusy';
-const GOOGLE_NEEDS = [MEET_SCOPE, EVENTS_SCOPE, FREEBUSY_SCOPE];
-const NONCE_COOKIE = 'xd_oauth';
+// Busy times are read with the events scope too (server/links.mjs asks Google only for times and answers, never titles).
+const GOOGLE_NEEDS = [MEET_SCOPE, EVENTS_SCOPE];
+// __Host-: only this site can set it (not another *.cradlewell.com site, not plain HTTP), always Secure, Path=/.
+const NONCE_COOKIE = '__Host-xd_oauth';
 const STATE_MINUTES = 10;
 const secret = () => process.env.XD_SECRET;
 
@@ -65,8 +66,7 @@ function base(req) {
 }
 const redirectUri = (req, app) => `${base(req)}/api/oauth/${app}/callback`;
 
-const nonceCookie = (value, secure, maxAge) =>
-  `${NONCE_COOKIE}=${value}; Path=/api/oauth; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+const nonceCookie = (value, maxAge) => `${NONCE_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 
 async function post(url, form, app, what) {
   const headers = {};
@@ -84,19 +84,19 @@ async function post(url, form, app, what) {
 const used = new Map(); // nonce -> expiry: each state works once
 
 // GET /api/expert/connect/<app>, by the signed-in expert: off to Zoom or Google.
-export async function connectStart(me, app, req, secure) {
+export async function connectStart(me, app, req) {
   if (!oauthReady()[app]) return { location: `/?connect=${app}-off#overview` };
   const nonce = randomBytes(16).toString('base64url');
   const state = signed(secret(), 'oauth', { p: me.id, v: me.expert.tokenVer, a: app, n: nonce, x: Date.now() + STATE_MINUTES * 60e3 });
   const q = new URLSearchParams({ response_type: 'code', client_id: PROVIDER[app].id(), redirect_uri: redirectUri(req, app), state, ...PROVIDER[app].extra });
-  return { location: `${PROVIDER[app].authorize}?${q}`, cookie: nonceCookie(nonce, secure, STATE_MINUTES * 60) };
+  return { location: `${PROVIDER[app].authorize}?${q}`, cookie: nonceCookie(nonce, STATE_MINUTES * 60) };
 }
 
 // GET /api/oauth/<app>/callback: Zoom or Google sends the expert back here. The sign-in cookie is not sent on this
-// (it is SameSite=Strict), so who it is comes from the signed state, and the xd_oauth cookie proves it is the same
+// (it is SameSite=Strict), so who it is comes from the signed state, and the __Host-xd_oauth cookie proves it is the same
 // browser that started. Always ends on the Overview page with ?connect=<app>-<result>.
-export async function connectFinish(app, url, req, secure) {
-  const back = (result) => ({ location: `/?connect=${app}-${result}#overview`, cookie: nonceCookie('', secure, 0) });
+export async function connectFinish(app, url, req) {
+  const back = (result) => ({ location: `/?connect=${app}-${result}#overview`, cookie: nonceCookie('', 0) });
   const s = readSigned(secret(), 'oauth', url.searchParams.get('state'));
   const cookie = new RegExp(`(?:^|;\\s*)${NONCE_COOKIE}=([\\w-]+)`).exec(req.headers.cookie ?? '')?.[1];
   if (!s || s.a !== app || !cookie || cookie !== s.n || used.has(s.n)) return back('expired');
@@ -110,7 +110,7 @@ export async function connectFinish(app, url, req, secure) {
   try {
     const t = await post(PROVIDER[app].token, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(req, app) }, app, `${app} sign-in`);
     if (!t.access_token || !t.refresh_token) return back('failed');
-    // Google lets people untick a permission: all three are needed (attendance, links, busy times).
+    // Google lets people untick a permission: both are needed (attendance; links and busy times).
     if (app === 'meet' && !GOOGLE_NEEDS.every((x) => String(t.scope ?? '').split(' ').includes(x))) return back('scope');
     const account = app === 'meet' ? googleEmail(t.id_token) : await zoomEmail(t.access_token);
     await store(x.id, app, account, t);
@@ -181,13 +181,18 @@ export async function tokenFor(proId, app) {
 // Whether a connection can make meeting links: Zoom always (the Zoom app's scopes include it); Google only when it was
 // connected with the calendar permission (an older connection: connect again).
 export const canLink = (app, scopes) => app === 'zoom' || String(scopes ?? '').split(' ').includes(EVENTS_SCOPE);
-export const canBusy = (app, scopes) => app === 'meet' && String(scopes ?? '').split(' ').includes(FREEBUSY_SCOPE);
+export const canBusy = (app, scopes) => app === 'meet' && String(scopes ?? '').split(' ').includes(EVENTS_SCOPE);
+
+// Working connections of experts who still have access (active, not blocked by the owner). A blocked expert's own
+// Google/Zoom account gets no new meetings or invites and is not read.
+const LIVE = `SELECT c.pro_id, c.app, c.scopes FROM xd_connections c JOIN professionals p ON p.id = c.pro_id
+  LEFT JOIN xd_access a ON a.pro_id = c.pro_id WHERE c.status = 'ok' AND p.active = 1 AND COALESCE(a.enabled, 1) = 1`;
 
 // The working connections with what each can do: Map `${proId}|${app}` -> {link, busy}.
 export async function linkConnections() {
   const out = new Map();
   if (!tableOn) return out;
-  const [rows] = await db().query(`SELECT pro_id, app, scopes FROM xd_connections WHERE status = 'ok'`);
+  const [rows] = await db().query(LIVE);
   for (const r of rows) out.set(`${r.pro_id}|${r.app}`, { link: canLink(r.app, r.scopes), busy: canBusy(r.app, r.scopes) });
   return out;
 }
@@ -195,7 +200,7 @@ export async function linkConnections() {
 // The working connections: a Set of `${proId}|${app}`.
 export async function liveConnections() {
   if (!tableOn) return new Set();
-  const [rows] = await db().query(`SELECT pro_id, app FROM xd_connections WHERE status = 'ok'`);
+  const [rows] = await db().query(LIVE);
   return new Set(rows.map((r) => `${r.pro_id}|${r.app}`));
 }
 

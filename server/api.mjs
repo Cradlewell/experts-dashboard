@@ -30,9 +30,14 @@ async function readJson(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw Object.assign(new Error('Bad JSON.'), { status: 400, expose: true }); }
 }
 
-// The visitor's address. Behind a web server (nginx) set XD_BEHIND_PROXY=1: then it is the last X-Forwarded-For entry,
-// the one nginx added (anything before it came from the visitor and can be made up). Otherwise the header is ignored.
-export const ipOf = (req) => (env('XD_BEHIND_PROXY') === '1' && String(req.headers['x-forwarded-for'] ?? '').split(',').pop().trim()) || req.socket.remoteAddress || '';
+// The visitor's address. Behind a web server (nginx) on this machine set XD_BEHIND_PROXY=1: then it is the last
+// X-Forwarded-For entry, the one nginx added (anything before it came from the visitor and can be made up). The header
+// counts only on a connection from this machine (nginx); someone reaching the port directly could write anything in it.
+const fromThisMachine = (a) => /^(127\.|::1$|::ffff:127\.)/.test(a);
+export const ipOf = (req) => {
+  const peer = req.socket.remoteAddress || '';
+  return (env('XD_BEHIND_PROXY') === '1' && fromThisMachine(peer) && String(req.headers['x-forwarded-for'] ?? '').split(',').pop().trim()) || peer;
+};
 
 // A few tries per minute per address for the sign-in calls (in memory: enough for one server).
 const hits = new Map();
@@ -81,7 +86,7 @@ export async function handleApi(req, res, url) {
     // --- an expert connecting their Zoom or Google account (server/connect.mjs) ---
     // Zoom or Google sends them back here. The sign-in cookie does not come along (SameSite=Strict): the signed state does.
     const back = /^\/api\/oauth\/(zoom|meet)\/callback$/.exec(path);
-    if (back && method === 'GET') return redirect(res, await connectFinish(back[1], url, req, isSecure(req)));
+    if (back && method === 'GET') return redirect(res, await connectFinish(back[1], url, req));
 
     const me = await signedIn(req);
     // Connect is a link the browser follows (not fetch): signed out, back to the sign-in page rather than JSON.
@@ -113,7 +118,7 @@ export async function handleApi(req, res, url) {
       if (path === '/api/expert/session/change' && method === 'POST') return send(res, 200, { ok: true, ...(await changeSession(me, await readJson(req))) });
       if (path === '/api/expert/session/cancel' && method === 'POST') return send(res, 200, { ok: true, ...(await cancelSession(me, await readJson(req))) });
       if (path === '/api/expert/session/add' && method === 'POST') return send(res, 200, { ok: true, ...(await addSession(me, await readJson(req))) });
-      if (start && method === 'GET') return redirect(res, await connectStart(me, start[1], req, isSecure(req)));
+      if (start && method === 'GET') return redirect(res, await connectStart(me, start[1], req));
       if (path === '/api/expert/times' && method === 'GET') return send(res, 200, await timesOf(me, url.searchParams.get('fresh') === '1'));
       if (path === '/api/expert/times' && method === 'POST') return send(res, 200, { ok: true, ...(await saveTimes(me, await readJson(req))) });
       if (path === '/api/expert/leave' && method === 'POST') { await addLeave(me, await readJson(req)); return send(res, 200, { ok: true }); }
