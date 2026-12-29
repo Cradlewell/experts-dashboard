@@ -1,11 +1,11 @@
 // End-to-end check of the whole dashboard against a TEST database (cradlewell_xd_test, emptied and filled with demo
-// data first). Signs in like a real person (codes are read from the test outbox) and tries what each person may and
+// data first). Signs in like a real person (email and password; reset links are read from the test outbox) and tries what each person may and
 // may not do. Usage: npm run test:e2e
 process.env.XD_MAIL_TEST = '1';
 process.env.MYSQL_DATABASE = 'cradlewell_xd_test';
 process.env.OWNER_EMAILS = 'owner@example.com';
 delete process.env.XD_DEV_CODES;
-process.env.XD_FIXED_CODE = ''; // the real random codes, whatever .env.local says
+process.env.XD_DEFAULT_PASSWORD = ''; // the default password is expert@123, whatever .env.local says
 // Experts connecting their own Zoom and Google: test app keys (Zoom and Google themselves are faked below), no company
 // accounts and no made-up demo lists, whatever .env.local says.
 Object.assign(process.env, { ZOOM_OAUTH_CLIENT_ID: 'test-zoom-id', ZOOM_OAUTH_CLIENT_SECRET: 'test-zoom-secret', GOOGLE_OAUTH_CLIENT_ID: 'test-google-id',
@@ -21,6 +21,8 @@ const { setConnectionsOn, tokenFor } = await import('../server/connect.mjs');
 const { checkMeetings } = await import('../server/autoatt.mjs');
 const { syncLinks, syncBusy } = await import('../server/links.mjs');
 const { seal } = await import('../lib/seal.mjs');
+const { syncJoinLinks } = await import('../server/join.mjs');
+const { nowIST } = await import('../lib/time.mjs');
 setConnectionsOn((await connect()).connections);
 const srv = makeServer().listen(0);
 await new Promise((r) => srv.once('listening', r));
@@ -35,31 +37,62 @@ async function call(path, { body, cookie, type = 'application/json' } = {}) {
   let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
   return { status: r.status, json, text, headers: r.headers };
 }
-const lastCode = (email) => { const m = [...outbox].reverse().find((x) => x.to === email); return m && /\b(\d{6})\b/.exec(m.subject)?.[1]; };
-async function signIn(email) {
-  const n = outbox.length;
-  await call('/api/auth/code', { body: { email } });
-  if (outbox.length === n) return null;
-  const r = await call('/api/auth/verify', { body: { email, code: lastCode(email) } });
+async function signIn(email, password = 'expert@123') {
+  const r = await call('/api/auth/login', { body: { email, password } });
   return r.status === 200 ? r.headers.get('set-cookie').split(';')[0] : null;
 }
 
 try {
-  // --- signing in ---
+  // --- signing in: email and password ---
+  const WRONG = 'That email or password is not right.';
   let n = outbox.length;
-  check('unknown email: same answer, no mail', (await call('/api/auth/code', { body: { email: 'nobody@example.com' } })).status === 200 && outbox.length === n);
-  check('bad email refused', (await call('/api/auth/code', { body: { email: 'not-an-email' } })).status === 400);
-  check('POST without JSON refused', (await call('/api/auth/code', { body: 'email=a@b.co', type: 'application/x-www-form-urlencoded' })).status === 415);
-  await call('/api/auth/code', { body: { email: 'NEHA@example.com ' } });
-  check('Neha gets a code (email case and spaces ignored)', outbox.length === n + 1 && outbox.at(-1).to === 'neha@example.com');
-  check('wrong code refused', (await call('/api/auth/verify', { body: { email: 'neha@example.com', code: '000000' } })).status === 400);
-  const code = lastCode('neha@example.com');
-  const v = await call('/api/auth/verify', { body: { email: 'neha@example.com', code } });
-  const neha = v.headers.get('set-cookie')?.split(';')[0];
-  check('right code signs in with an HttpOnly, SameSite=Strict cookie', v.status === 200 && /HttpOnly/.test(v.headers.get('set-cookie')) && /SameSite=Strict/.test(v.headers.get('set-cookie')));
-  check('a code works only once', (await call('/api/auth/verify', { body: { email: 'neha@example.com', code } })).status === 400);
+  const unknown = await call('/api/auth/login', { body: { email: 'nobody@example.com', password: 'expert@123' } });
+  const wrongPw = await call('/api/auth/login', { body: { email: 'neha@example.com', password: 'not-her-password' } });
+  check('unknown email and wrong password: the same answer', unknown.status === 400 && wrongPw.status === 400 && unknown.json.error === WRONG && wrongPw.json.error === WRONG);
+  check('bad email refused', (await call('/api/auth/login', { body: { email: 'not-an-email', password: 'x' } })).status === 400);
+  check('POST without JSON refused', (await call('/api/auth/login', { body: 'email=a@b.co', type: 'application/x-www-form-urlencoded' })).status === 415);
+  let v = await call('/api/auth/login', { body: { email: 'NEHA@example.com ', password: 'expert@123' } });
+  let neha = v.headers.get('set-cookie')?.split(';')[0];
+  check('the default password signs in (email case and spaces ignored), HttpOnly, SameSite=Strict cookie', v.status === 200 && /HttpOnly/.test(v.headers.get('set-cookie')) && /SameSite=Strict/.test(v.headers.get('set-cookie')));
+  check('spaces typed before or after the password: still signs in', (await call('/api/auth/login', { body: { email: 'neha@example.com', password: ' expert@123 ' } })).status === 200);
   check('no cookie: signed out', (await call('/api/me')).status === 401);
   check('forged cookie refused', (await call('/api/me', { cookie: neha.replace(/\.[\w-]+$/, '.AAAA') })).status === 401);
+  check('she is told she is on the default password', (await call('/api/me', { cookie: neha })).json.defaultPassword === true);
+
+  // Change password while signed in
+  const change = (body, cookie = neha) => call('/api/me/password', { cookie, body });
+  check('change password: the current one must be right', (await change({ current: 'wrong-one', next: 'neha-pass-1' })).status === 400);
+  check('change password: at least 8 characters', (await change({ current: 'expert@123', next: 'short' })).status === 400);
+  check('change password: not the default one again', (await change({ current: 'expert@123', next: 'expert@123' })).status === 400);
+  const otherBrowser = neha;
+  v = await change({ current: 'expert@123', next: 'neha-pass-1' });
+  neha = v.headers.get('set-cookie')?.split(';')[0];
+  check('change password: saved, this browser stays signed in', v.status === 200 && (await call('/api/me', { cookie: neha })).json.defaultPassword === false);
+  check('change password: her other browsers are signed out', (await call('/api/me', { cookie: otherBrowser })).status === 401);
+  const [[pwRow]] = await db().query("SELECT hash FROM xd_passwords WHERE who = 'expert:CW-E-101'");
+  check('only a salted hash is kept, not the password', /^scrypt\$/.test(pwRow?.hash) && !pwRow.hash.includes('neha-pass-1'));
+  check('the default password no longer works for her', (await call('/api/auth/login', { body: { email: 'neha@example.com', password: 'expert@123' } })).status === 400);
+  check('her new password works next time', !!(await signIn('neha@example.com', 'neha-pass-1')));
+  check('other experts still use the default', !!(await signIn('sowmya@example.com')));
+
+  // Forgot password: a link by email, a new password, then sign in with it
+  check('forgot, unknown email: same answer, no mail', (await call('/api/auth/forgot', { body: { email: 'nobody@example.com' } })).status === 200 && outbox.length === n);
+  check('forgot: bad email refused', (await call('/api/auth/forgot', { body: { email: 'nope' } })).status === 400);
+  check('forgot: Neha gets a link', (await call('/api/auth/forgot', { body: { email: 'Neha@example.com' } })).status === 200 && outbox.length === n + 1 && outbox.at(-1).to === 'neha@example.com');
+  const token = /#reset=([\w-]+)/.exec(outbox.at(-1).text)?.[1];
+  check('the link goes to this site (not one from the request), with a long token', /http:\/\/localhost:\d+\/#reset=/.test(outbox.at(-1).text) && token?.length >= 40);
+  const [[resetRow]] = await db().query("SELECT token_hash FROM xd_resets WHERE email = 'neha@example.com'");
+  check('only a hash of the token is kept', resetRow && resetRow.token_hash !== token);
+  check('reset: a made-up token refused', (await call('/api/auth/reset', { body: { token: 'x'.repeat(43), password: 'neha-pass-2' } })).status === 400);
+  check('reset: at least 8 characters', (await call('/api/auth/reset', { body: { token, password: 'short' } })).status === 400);
+  check('reset: new password saved', (await call('/api/auth/reset', { body: { token, password: 'neha-pass-2' } })).status === 200);
+  check('reset: the link works once', (await call('/api/auth/reset', { body: { token, password: 'neha-pass-3' } })).status === 400);
+  check('reset: the old password stops working, her browsers are signed out', (await call('/api/auth/login', { body: { email: 'neha@example.com', password: 'neha-pass-1' } })).status === 400 && (await call('/api/me', { cookie: neha })).status === 401);
+  neha = await signIn('neha@example.com', 'neha-pass-2');
+  check('reset: signs in with the new password', !!neha);
+  n = outbox.length;
+  for (let i = 0; i < 3; i++) await call('/api/auth/forgot', { body: { email: 'neha@example.com' } });
+  check('forgot: at most 3 links an hour for one email', outbox.length === n + 2, String(outbox.length - n));
 
   // --- Neha: teaches both ---
   const me = (await call('/api/me', { cookie: neha })).json;
@@ -159,7 +192,6 @@ try {
   check('meeting app from the real links', appOfE('CW-E-101') === 'Zoom' && appOfE('CW-E-102') === 'Google Meet' && appOfE('CW-E-104') === '', JSON.stringify(list.map((e) => [e.id, e.app])));
   check('owner sees the 6 experts from the admin dashboard', list.length === 6);
   check('teaches: Sowmya group, Meera 1-to-1, Neha both', list.find((e) => e.id === 'CW-E-102').teaches.one === false && list.find((e) => e.id === 'CW-E-103').teaches.group === false && list.find((e) => e.id === 'CW-E-101').teaches.one === true);
-  check('permissions page is gone', (await call('/api/owner/perms', { cookie: owner, body: { proId: 'CW-E-101', perms: {} } })).status === 404);
   check('Kavya: no meeting links (Zoom not connected in Cal.com)', list.find((e) => e.id === 'CW-E-104').counts.noLink > 0);
   check('every expert with an email has access; Pooja (no email) cannot sign in', list.filter((e) => e.email).every((e) => e.access) && list.find((e) => e.id === 'CW-E-106').access === false);
   const kavya = await signIn('kavya@example.com');
@@ -288,7 +320,7 @@ try {
   check('My times on Cal.com: set there', (await call('/api/expert/times', { cookie: neha })).json.calendar === 'cal'
     && (await call('/api/expert/times', { cookie: neha, body: { week: { 1: ['10:00'] } } })).status === 400);
   check('Cal.com link that is not a booking link: said so', /not a booking link/.test((await call('/api/expert/times', { cookie: neha })).json.error ?? ''));
-  // A Cal.com expert sees her free times from Cal.com (faked), the next 14 days, read only.
+  // A Cal.com expert sees the weekly hours her Cal.com free times show (Cal.com faked), read only.
   await db().query("UPDATE professionals SET cal_url = 'https://cal.com/ritu/birth-prep' WHERE id = 'CW-E-105'");
   const ritu = await signIn('ritu@example.com');
   let calAsked = '';
@@ -302,17 +334,102 @@ try {
     };
     try {
       const rt = (await call('/api/expert/times', { cookie: ritu })).json;
-      const q = new URL(calAsked).searchParams;
-      const monthEnd = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10); };
-      const thisMonth = today.slice(0, 7), nextMonth = addDays(`${thisMonth}-01`, 32).slice(0, 7);
-      check('Cal.com expert: her free times from Cal.com, in India time', rt.calendar === 'cal' && rt.month === thisMonth && rt.last === addDays(today, 365)
-        && JSON.stringify(rt.open[tomorrow]) === '["10:00","15:00"]' && !('calUrl' in rt), JSON.stringify(rt));
-      check('asked Cal.com for her event, today to the end of the month', q.get('username') === 'ritu' && q.get('eventTypeSlug') === 'birth-prep' && q.get('start') === today && q.get('end') === monthEnd(thisMonth) && q.get('timeZone') === 'Asia/Kolkata');
-      const rn = (await call(`/api/expert/times?month=${nextMonth}`, { cookie: ritu })).json, qn = new URL(calAsked).searchParams;
-      check('another month: that whole month asked for', rn.month === nextMonth && qn.get('start') === `${nextMonth}-01` && qn.get('end') === monthEnd(nextMonth));
-      check('a month in the past or over a year ahead: this month', (await call('/api/expert/times?month=2001-01', { cookie: ritu })).json.month === thisMonth
-        && (await call(`/api/expert/times?month=${Number(today.slice(0, 4)) + 2}-01`, { cookie: ritu })).json.month === thisMonth);
+      const q = new URL(calAsked).searchParams, td = new Date(`${tomorrow}T00:00:00Z`).getUTCDay();
+      check('Cal.com expert: weekly hours from her Cal.com free times, in India time', rt.calendar === 'cal' && rt.step === 60
+        && JSON.stringify(rt.hours[td]) === '[{"start":"10:00","end":"11:00"},{"start":"15:00","end":"16:00"}]'
+        && [0, 1, 2, 3, 4, 5, 6].filter((d) => d !== td).every((d) => rt.hours[d].length === 0) && !('calUrl' in rt), JSON.stringify(rt));
+      check('asked Cal.com for her event, the next four weeks', q.get('username') === 'ritu' && q.get('eventTypeSlug') === 'birth-prep' && q.get('start') === today && q.get('end') === addDays(today, 27) && q.get('timeZone') === 'Asia/Kolkata');
+      check('her hours cannot be saved here', (await call('/api/expert/times', { cookie: ritu, body: { step: 60, hours: { 1: [{ start: '10:00', end: '12:00' }] } } })).status === 400);
     } finally { globalThis.fetch = realFetch2; }
+  }
+  // Ritu connects her own Cal.com account (API key): her Cal.com schedule shows on My times and saves to Cal.com (faked).
+  {
+    const realFetch3 = globalThis.fetch;
+    let patched = null, evPatched = null, evOptions, evRefuse = false;
+    const sched = { id: 77, ownerId: 5, name: 'Consultation', timeZone: 'Asia/Kolkata', isDefault: true,
+      availability: [{ days: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], startTime: '09:45', endTime: '19:00' }],
+      overrides: [{ date: addDays(today, 3), startTime: '00:00', endTime: '00:00' }] };
+    globalThis.fetch = async (url, init = {}) => {
+      const u = new URL(String(url));
+      if (u.origin !== 'https://api.cal.com') return realFetch3(url, init);
+      const key = (init.headers?.Authorization ?? '').replace('Bearer ', '');
+      const ok = (data) => new Response(JSON.stringify({ status: 'success', data }), { status: 200 });
+      if (key === 'cal_live_refused000') return new Response(JSON.stringify({ status: 'error' }), { status: 401 });
+      if (u.pathname === '/v2/me') return ok({ id: 5, username: key === 'cal_live_ritu123456' ? 'ritu' : 'someone-else', defaultScheduleId: 77 });
+      if (u.pathname === '/v2/event-types') return ok([{ id: 9, title: 'Birth prep call', slug: u.searchParams.get('eventSlug'), scheduleId: null, lengthInMinutes: 30, ...(evOptions && { lengthInMinutesOptions: evOptions }) }]);
+      if (u.pathname === '/v2/event-types/9' && init.method === 'PATCH') {
+        if (evRefuse) return new Response(JSON.stringify({ status: 'error', error: { message: 'Bad length' } }), { status: 400 });
+        evPatched = { version: init.headers['cal-api-version'], body: JSON.parse(init.body) }; return ok({ id: 9 });
+      }
+      if (u.pathname === '/v2/schedules' && (init.method ?? 'GET') === 'GET') return ok([sched]);
+      if (u.pathname === '/v2/schedules/77' && init.method === 'PATCH') { patched = { version: init.headers['cal-api-version'], body: JSON.parse(init.body) }; return ok(sched); }
+      if (u.pathname === '/v2/slots') return ok({});
+      return new Response('{}', { status: 404 });
+    };
+    try {
+      check('Cal.com expert without a key: read only', (await call('/api/expert/times', { cookie: ritu })).json.editable === false);
+      check('an expert cannot add or remove a Cal.com key', (await call('/api/expert/calkey', { cookie: ritu, body: { key: 'cal_live_ritu123456' } })).status === 404
+        && (await call('/api/owner/calkey', { cookie: ritu, body: { proId: 'CW-E-105', key: 'cal_live_ritu123456' } })).status === 403);
+      const addKey = (key, proId = 'CW-E-105') => call('/api/owner/calkey', { cookie: owner, body: { proId, key } });
+      check('owner adds a key: not a Cal.com key, a refused key, another account, an unknown expert: refused',
+        (await addKey('hello')).status === 400 && (await addKey('cal_live_refused000')).status === 400
+        && /someone-else/.test((await addKey('cal_live_other12345')).json.error) && (await addKey('cal_live_ritu123456', 'CW-E-999')).status === 404);
+      check('owner adds her key: kept sealed', (await addKey('cal_live_ritu123456')).status === 200
+        && await (async () => { const [[r]] = await db().query("SELECT key_enc, username FROM xd_calkeys WHERE pro_id = 'CW-E-105'"); return r.username === 'ritu' && !r.key_enc.includes('ritu123456'); })());
+      const ok = (await call('/api/owner/experts', { cookie: owner })).json.experts.find((x) => x.id === 'CW-E-105');
+      check('owner Experts page: key added, for which account, never the key', ok.calKey?.username === 'ritu' && !JSON.stringify(ok).includes('ritu123456'), JSON.stringify(ok.calKey));
+      const ct = (await call('/api/expert/times', { cookie: ritu })).json;
+      check('with the key: her Cal.com schedule, to change here', ct.editable === true && ct.schedule.name === 'Consultation'
+        && JSON.stringify(ct.hours[1]) === '[{"start":"09:45","end":"19:00"}]' && ct.hours[0].length === 0
+        && ct.overrides.length === 1 && ct.overrides[0].unavailable === true, JSON.stringify(ct));
+      // The session length of the event in her booking link
+      check('connected: her event and its session length', ct.event?.length === 30 && ct.event.title === 'Birth prep call', JSON.stringify(ct.event));
+      const saveLen = (length) => call('/api/expert/times', { cookie: ritu, body: { hours: ct.hours, overrides: ct.overrides, length } });
+      check('session length: the same one, nothing sent to the event', (await saveLen(30)).status === 200 && evPatched === null);
+      check('session length: 45 minutes sent to her Cal.com event', (await saveLen(45)).status === 200
+        && evPatched?.version === '2026-06-12' && JSON.stringify(evPatched.body) === '{"lengthInMinutes":45}', JSON.stringify(evPatched));
+      evPatched = null;
+      check('session length: not a sensible length refused, nothing sent', (await saveLen(3)).status === 400 && (await saveLen(30.5)).status === 400 && (await saveLen(600)).status === 400 && evPatched === null && patched?.body);
+      evOptions = [30, 60];
+      check('session length: families pick from several lengths, the new one is added to them', (await saveLen(45)).status === 200
+        && JSON.stringify(evPatched?.body) === '{"lengthInMinutes":45,"lengthInMinutesOptions":[30,45,60]}', JSON.stringify(evPatched));
+      check('session length: the other lengths are shown', JSON.stringify((await call('/api/expert/times', { cookie: ritu })).json.event.lengths) === '[30,60]');
+      evOptions = undefined; evRefuse = true;
+      const lr = await saveLen(60);
+      check('session length refused by Cal.com: says the hours were saved but not the length', lr.status === 502 && /hours were saved, but not the session length/.test(lr.json.error), JSON.stringify(lr.json));
+      evRefuse = false; evPatched = null; patched = null;
+      const newHours = { ...ct.hours, 0: [{ start: '10:00', end: '13:00' }], 1: [{ start: '09:45', end: '13:00' }, { start: '14:00', end: '19:00' }] };
+      const newOv = [...ct.overrides, { date: addDays(today, 10), unavailable: false, ranges: [{ start: '11:00', end: '12:00' }] }];
+      check('save: weekly hours and date overrides sent to her Cal.com schedule', (await call('/api/expert/times', { cookie: ritu, body: { hours: newHours, overrides: newOv } })).status === 200
+        && patched?.version === '2024-06-11'
+        && JSON.stringify(patched.body.availability.find((x) => x.days.includes('Sunday'))) === '{"days":["Sunday"],"startTime":"10:00","endTime":"13:00"}'
+        && patched.body.availability.filter((x) => x.days.includes('Monday')).length === 2
+        && JSON.stringify(patched.body.overrides) === JSON.stringify([{ date: addDays(today, 3), startTime: '00:00', endTime: '00:00' }, { date: addDays(today, 10), startTime: '11:00', endTime: '12:00' }]), JSON.stringify(patched));
+      patched = null;
+      // A family booked her: hours or a day off that take that time away are refused until she moves it.
+      const dayB = new Date(`${addDays(today, 5)}T00:00:00Z`).getUTCDay() === 0 ? addDays(today, 6) : addDays(today, 5);
+      const dowB = new Date(`${dayB}T00:00:00Z`).getUTCDay();
+      await db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES ('CW-S-CALX','CW-BK-CALX','CW-C-9001','CW-E-105','birth-prep','Birth Preparation',?,'11:00','11:45','online','confirmed','{}')`, [dayB]);
+      const tryCal = (hours, overrides) => call('/api/expert/times', { cookie: ritu, body: { hours, overrides } });
+      let cr = await tryCal({ ...newHours, [dowB]: [] }, newOv);
+      check('Cal.com: turning off a booked day refused, with the session to move', cr.status === 409 && cr.json.conflicts?.[0]?.sessionId === 'CW-S-CALX' && patched === null, JSON.stringify(cr.json));
+      cr = await tryCal(newHours, [...newOv, { date: dayB, unavailable: true, ranges: [] }]);
+      check('Cal.com: unavailable on a booked day refused', cr.status === 409 && cr.json.conflicts?.length === 1 && patched === null);
+      cr = await tryCal(newHours, [...newOv, { date: dayB, unavailable: false, ranges: [{ start: '14:00', end: '16:00' }] }]);
+      check('Cal.com: other hours that day, without the booked time, refused', cr.status === 409 && patched === null);
+      cr = await tryCal({ ...newHours, [dowB]: [{ start: '11:00', end: '11:30' }] }, newOv);
+      check('Cal.com: hours that cut the session short refused', cr.status === 409 && patched === null);
+      cr = await tryCal(newHours, [...newOv, { date: dayB, unavailable: false, ranges: [{ start: '10:00', end: '12:00' }] }]);
+      check('Cal.com: hours that keep the booked time are saved', cr.status === 200 && patched !== null);
+      await db().query("UPDATE sessions SET status = 'cancelled' WHERE id = 'CW-S-CALX'");
+      check('Cal.com: once it is moved (or cancelled), the day can be turned off', (await tryCal({ ...newHours, [dowB]: [] }, newOv)).status === 200);
+      patched = null;
+      check('bad hours or overrides: refused, nothing sent to Cal.com', (await call('/api/expert/times', { cookie: ritu, body: { hours: { 1: [{ start: '12:00', end: '10:00' }] }, overrides: [] } })).status === 400
+        && (await call('/api/expert/times', { cookie: ritu, body: { hours: {}, overrides: [{ date: 'soon', unavailable: true }] } })).status === 400 && patched === null);
+      check('owner removes the key: read only again', (await call('/api/owner/calkey', { cookie: owner, body: { proId: 'CW-E-105', remove: true } })).status === 200
+        && (await call('/api/expert/times', { cookie: ritu })).json.editable === false
+        && (await call('/api/owner/experts', { cookie: owner })).json.experts.find((x) => x.id === 'CW-E-105').calKey === null);
+    } finally { globalThis.fetch = realFetch3; }
   }
   await db().query("UPDATE professionals SET cal_url = 'https://cal.com/ritu-birth' WHERE id = 'CW-E-105'");
   const ver = async () => Number((await db().query("SELECT v FROM meta WHERE k = 'version'"))[0][0].v);
@@ -345,6 +462,14 @@ try {
   }
   check('rescheduled, then saved: the day is off', (await call('/api/expert/times', { cookie: meera, body: { week: wkOff } })).status === 200 && (await saved()).day_slots[off].length === 0);
   check('turning a day back on: never blocked', (await call('/api/expert/times', { cookie: meera, body: { week: wk } })).status === 200);
+  // Weekly hours, as the page saves them: ranges and a session length, turned into the start times the app books.
+  tm = (await call('/api/expert/times', { cookie: meera })).json;
+  check('My times: her start times shown as weekly hours', tm.step > 0 && [1, 2, 3, 4, 5, 6].every((d) => tm.hours[d].length > 0), JSON.stringify(tm.hours));
+  const hrs = { ...tm.hours, 0: [{ start: '11:30', end: '13:15' }] };
+  check('save weekly hours: the start times go where the app reads them', (await call('/api/expert/times', { cookie: meera, body: { hours: hrs, step: tm.step } })).status === 200
+    && JSON.stringify((await saved()).day_slots[1]) === JSON.stringify(tm.week[1]) && (await saved()).day_slots[0][0] === '11:30');
+  check('the hours come back as typed', JSON.stringify((await call('/api/expert/times', { cookie: meera })).json.hours[0]) === '[{"start":"11:30","end":"13:15"}]');
+  check('overlapping hours: refused', (await call('/api/expert/times', { cookie: meera, body: { step: 60, hours: { 1: [{ start: '09:00', end: '12:00' }, { start: '11:00', end: '13:00' }] } } })).status === 400);
   const [[booked]] = await db().query("SELECT date FROM sessions WHERE pro_id = 'CW-E-103' AND status = 'confirmed' AND mode = 'online' AND date > ? ORDER BY date LIMIT 1", [today]);
   const lvNo = await call('/api/expert/leave', { cookie: meera, body: { from: booked.date, to: booked.date } });
   check('leave on a day with a booked session: refused, the sessions listed', lvNo.status === 409 && lvNo.json.conflicts.length > 0 && lvNo.json.conflicts.every((c) => c.date === booked.date));
@@ -420,11 +545,12 @@ try {
 
   check('block Neha', (await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-101', enabled: false } })).status === 200);
   check('Neha is signed out at once', (await call('/api/expert', { cookie: neha })).status === 401);
-  check('and gets no new code', await signIn('neha@example.com') === null);
+  check('and cannot sign in, even with her password', await signIn('neha@example.com', 'neha-pass-2') === null);
+  n = outbox.length;
+  check('and gets no reset link', (await call('/api/auth/forgot', { body: { email: 'sowmya@example.com' } })).status === 200 && outbox.length === n + 1
+    && (await call('/api/auth/forgot', { body: { email: 'neha@example.com' } })).status === 200 && outbox.length === n + 1);
   check('unblocked: the old cookie still does not work', (await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-101', enabled: true } })).status === 200 && (await call('/api/me', { cookie: neha })).status === 401);
-  check('a second code within 30 seconds is not sent', await signIn('neha@example.com') === null);
-  await db().query("UPDATE xd_codes SET sent_at = sent_at - 60000 WHERE email = 'neha@example.com'");
-  check('signs in again with a new code', !!(await signIn('neha@example.com')));
+  check('unblocked: signs in again with her password', !!(await signIn('neha@example.com', 'neha-pass-2')));
 
   // --- Sowmya: group only ---
   const sowmya = await signIn('sowmya@example.com');
@@ -437,11 +563,49 @@ try {
   check('server files are not served', (await call('/../server/db.mjs')).status === 404 && (await call('/%2e%2e/.env.local')).status === 404);
   check('app.js served', (await call('/app.js')).status === 200);
 
-  // --- the demo code ---
-  process.env.XD_FIXED_CODE = '112233';
-  check('demo code signs in without sending one', (await call('/api/auth/verify', { body: { email: 'meera@example.com', code: '112233' } })).status === 200);
-  check('demo code still needs an email with access', (await call('/api/auth/verify', { body: { email: 'nobody@example.com', code: '112233' } })).status === 400);
-  process.env.XD_FIXED_CODE = '';
+  // --- Join-click attendance: the family's own Join link, with the email booked for the session ---
+  {
+    const n = nowIST(), hm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    const mins = Number(n.time.slice(0, 2)) * 60 + Number(n.time.slice(3, 5));
+    const start = hm(Math.max(0, mins - 5)), end = hm(Math.min(23 * 60 + 59, mins + 40));
+    await db().query("INSERT INTO customers (id, name, mobile, email) VALUES ('CW-C-JN1','Join Family',NULL,'join.family@mail.test'), ('CW-C-JN2','No Email Family',NULL,NULL)");
+    const add = (id, cust, date, st, en) => db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES (?,?,?,'CW-E-103','lactation','Lactation Consultation',?,?,?,'online','confirmed',?)`,
+      [id, `BK-${id}`, cust, date, st, en, JSON.stringify({ seq: 1, of: 1, meetUrl: 'https://meet.google.com/abc-defg-hij' })]);
+    await add('CW-S-JN1', 'CW-C-JN1', n.date, start, end);
+    await add('CW-S-JN2', 'CW-C-JN2', n.date, start, end);
+    await add('CW-S-JN3', 'CW-C-JN1', addDays(n.date, 1), '10:00', '10:45');
+    const v0 = Number((await db().query("SELECT version FROM customers WHERE id = 'CW-C-JN1'"))[0][0].version);
+    await syncJoinLinks();
+    const urlOf = async (id) => { const d = (await db().query('SELECT data FROM sessions WHERE id = ?', [id]))[0][0].data; return (typeof d === 'string' ? JSON.parse(d) : d).joinUrl; };
+    const j1 = await urlOf('CW-S-JN1'), j2 = await urlOf('CW-S-JN2'), j3 = await urlOf('CW-S-JN3');
+    const tok = (u) => decodeURIComponent(new URL(u).pathname.split('/').pop());
+    check('every coming online session gets its own Join link, the family\'s app told', /\/join\/CW-S-JN1\.[\w-]{22}$/.test(j1 ?? '') && j1 !== j2 && !!j3
+      && Number((await db().query("SELECT version FROM customers WHERE id = 'CW-C-JN1'"))[0][0].version) > v0, j1);
+    check('Join link: the Join page is served', (await call(`/join/${tok(j1)}`)).status === 200 && /join\.js/.test((await call(`/join/${tok(j1)}`)).text ?? ''));
+    const info = await call(`/api/join/info?t=${encodeURIComponent(tok(j1))}`);
+    check('Join page: the session, open now, never the family\'s email', info.status === 200 && info.json.state === 'open' && info.json.title === 'Lactation Consultation'
+      && !JSON.stringify(info.json).includes('join.family'), JSON.stringify(info.json));
+    check('a made-up or changed Join link: refused', (await call('/api/join/info?t=CW-S-JN1.AAAAAAAAAAAAAAAAAAAAAA')).status === 404
+      && (await call('/api/join', { body: { t: tok(j1).replace('JN1', 'JN2'), email: 'join.family@mail.test' } })).status === 404);
+    const att = async (id) => (await db().query('SELECT status, marked_by FROM xd_attendance WHERE session_id = ?', [id]))[0][0] ?? null;
+    check('another email: refused, not marked', (await call('/api/join', { body: { t: tok(j1), email: 'someone@mail.test' } })).status === 403 && await att('CW-S-JN1') === null);
+    const ok = await call('/api/join', { body: { t: tok(j1), email: '  Join.Family@MAIL.test ' } });
+    check('the email booked (any case): sent to the meeting, marked present', ok.status === 200 && ok.json.url === 'https://meet.google.com/abc-defg-hij'
+      && JSON.stringify(await att('CW-S-JN1')) === '{"status":"present","marked_by":"auto:join"}', JSON.stringify(ok.json));
+    check('the click is kept', (await db().query("SELECT clicks FROM xd_joins WHERE session_id = 'CW-S-JN1'"))[0][0]?.clicks === 1);
+    await db().query("UPDATE sessions SET date = ? WHERE id = 'CW-S-JN1'", [addDays(n.date, -1)]);
+    check('the expert cannot change a mark from the Join link', (await call('/api/expert/attendance', { cookie: await signIn('meera@example.com'), body: { sessionId: 'CW-S-JN1', status: 'absent' } })).status === 403);
+    const ne = await call('/api/join', { body: { t: tok(j2), email: 'anything@mail.test' } });
+    check('no email on file: still sent to the meeting, not marked (the expert marks them)', ne.status === 200 && ne.json.url && await att('CW-S-JN2') === null);
+    check('before the Join link opens: said so, not marked', (await call(`/api/join/info?t=${encodeURIComponent(tok(j3))}`)).json.state === 'early'
+      && (await call('/api/join', { body: { t: tok(j3), email: 'join.family@mail.test' } })).status === 400 && await att('CW-S-JN3') === null);
+  }
+
+  // --- too many wrong passwords for one email: it waits, even for the right one ---
+  for (let i = 0; i < 8; i++) await call('/api/auth/login', { body: { email: 'meera@example.com', password: `wrong-${i}` } });
+  const locked = await call('/api/auth/login', { body: { email: 'meera@example.com', password: 'expert@123' } });
+  check('8 wrong passwords: that email waits 15 minutes', locked.status === 400 && /Too many wrong passwords/.test(locked.json.error));
+  check('other emails are not held up', !!(await signIn('kavya@example.com')));
 } finally {
   srv.close();
   await close();

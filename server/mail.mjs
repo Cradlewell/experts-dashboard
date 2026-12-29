@@ -1,7 +1,7 @@
 // Email through any SMTP mailbox (the same settings as the Cradlewell app), set in .env.local:
 //   SMTP_HOST=smtp.hostinger.com  SMTP_PORT=465  SMTP_USER=care@cradlewell.com  SMTP_PASS=…  MAIL_FROM="Cradlewell <care@cradlewell.com>"
 // XD_MAIL_TEST=1 (tests only): nothing is sent, mails go to outbox.
-// XD_DEV_CODES=1 (your own computer only): sign-in codes are printed in the terminal when SMTP is not set.
+// XD_DEV_CODES=1 (your own computer only): emails (Forgot password links) are printed in the terminal when SMTP is not set.
 import nodemailer from 'nodemailer';
 import { env } from './env.mjs';
 

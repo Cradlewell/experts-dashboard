@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Join your session · Cradlewell</title>
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div class="center">
+      <section class="card signin" aria-labelledby="jh">
+        <div class="brand"><img src="/logo.webp" alt="" /><div><b>Cradlewell</b><span>Join your session</span></div></div>
+        <div><h1 id="jh">Join session</h1><p class="muted" id="what">Loading…</p></div>
+        <form class="stack" id="form" hidden>
+          <label class="lab">Your email<input class="in" id="email" type="email" autocomplete="email" required /></label>
+          <p class="err" role="alert" id="err" hidden></p>
+          <button class="btn" id="go">Join</button>
+        </form>
+        <p class="muted" id="note" hidden></p>
+      </section>
+    </div>
+    <script type="module" src="/join.js"></script>
+  </body>
+</html>

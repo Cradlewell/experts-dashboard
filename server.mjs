@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { env } from './server/env.mjs';
 import { connect, config } from './server/db.mjs';
 import { handleApi } from './server/api.mjs';
-import { fixedCode } from './server/auth.mjs';
 import { startAutoAttendance } from './server/autoatt.mjs';
 import { setConnectionsOn } from './server/connect.mjs';
 import { startLinks } from './server/links.mjs';
+import { startJoinLinks } from './server/join.mjs';
 
 const root = fileURLToPath(new URL('./public/', import.meta.url));
 const types = {
@@ -31,7 +31,9 @@ export function makeServer() {
       return;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
-    const file = normalize(join(root, path === '/' ? 'index.html' : path.slice(1)));
+    // A family's Join link (/join/<token>): the Join page, which reads the token from the address.
+    const page = path === '/' ? 'index.html' : /^\/join\/[\w.-]+$/.test(path) ? 'join.html' : path.slice(1);
+    const file = normalize(join(root, page));
     const rel = relative(root, file);
     if (!rel || rel.startsWith('..') || rel.split(sep).includes('..')) { res.writeHead(404).end('Not found'); return; }
     try {
@@ -48,8 +50,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv
   const port = Number(env('PORT', '5180'));
   makeServer().listen(port, async () => {
     console.log(`Cradlewell experts dashboard: http://localhost:${port}`);
-    if (fixedCode()) console.log(`DEMO: every sign-in code is ${fixedCode()} (XD_FIXED_CODE). Remove it before going live.`);
-    try { const ok = await connect(); const c = config(); console.log(`MySQL connected: ${c.host}:${c.port}/${c.database}`); setConnectionsOn(ok.connections); if (ok.meetings) startAutoAttendance(); if (ok.links) startLinks(); }
+    try { const ok = await connect(); const c = config(); console.log(`MySQL connected: ${c.host}:${c.port}/${c.database}`); setConnectionsOn(ok.connections); if (ok.meetings) startAutoAttendance(); if (ok.links) startLinks(); startJoinLinks(); }
     catch (e) { console.log(`MySQL not connected (${e.code ?? e.message}). Check the MYSQL_ settings in .env.local.`); }
   });
 }

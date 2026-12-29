@@ -64,11 +64,13 @@ function useHash() {
 // ---------- app ----------
 function App() {
   const [me, setMe] = useState(undefined); // undefined: loading; null: signed out
+  const [hash] = useHash();
   const load = useCallback(() => api('/api/me').then(setMe, () => setMe(null)), []);
   useEffect(() => { load(); }, []);
   const signOut = async () => { try { await api('/api/auth/logout', {}); } catch { /* signed out anyway */ } location.hash = ''; setMe(null); };
   let body;
-  if (me === undefined) body = html`<div class="center"><p class="muted">Loading…</p></div>`;
+  if (hash.startsWith('reset=')) body = html`<${ResetPassword} token=${hash.slice(6)} />`;
+  else if (me === undefined) body = html`<div class="center"><p class="muted">Loading…</p></div>`;
   else if (!me) body = html`<${SignIn} onIn=${load} />`;
   else body = me.role === 'owner' ? html`<${Owner} me=${me} signOut=${signOut} />` : html`<${Expert} me=${me} signOut=${signOut} />`;
   return html`${body}<${Toast} />`;
@@ -77,44 +79,186 @@ function App() {
 const Brand = ({ line }) => html`<div class="brand"><img src="/logo.webp" alt="" /><div><b>Cradlewell</b><span>${line}</span></div></div>`;
 
 // ---------- signing in ----------
+const Eye = ({ off }) => html`<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" />${off && html`<path d="M3 3l18 18" />`}</svg>`;
+// A password box with an eye button to see what was typed.
+function Password({ label, value, set, auto = 'current-password', id }) {
+  const [shown, setShown] = useState(false);
+  return html`<label class="lab">${label}<span class="pw">
+    <input class="in" id=${id} type=${shown ? 'text' : 'password'} autocomplete=${auto} required maxlength="200" value=${value} onInput=${(e) => set(e.target.value)} />
+    <button type="button" class="eye" aria-label=${shown ? 'Hide password' : 'Show password'} aria-pressed=${shown} onClick=${() => setShown(!shown)}><${Eye} off=${shown} /></button>
+  </span></label>`;
+}
+// New password twice. Says what is wrong before sending; the server checks it too.
+const newPasswordProblem = (pw, again) => (pw.length < 8 ? 'Use at least 8 characters.' : pw !== again ? 'The two passwords are not the same.' : '');
+
 function SignIn({ onIn }) {
-  const [step, setStep] = useState('email');
+  const [step, setStep] = useState('in'); // in, forgot, sent
   const [email, setEmail] = useState('');
-  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const ask = async (e) => {
-    e?.preventDefault(); setErr(''); setBusy(true);
-    try { await api('/api/auth/code', { email }); if (step === 'code') toast('A new code is on its way.'); setStep('code'); setCode(''); } catch (x) { setErr(x.message); }
+  const go = (s) => { setStep(s); setErr(''); };
+  const signIn = async (e) => {
+    e.preventDefault(); setErr(''); setBusy(true);
+    try { await api('/api/auth/login', { email, password }); onIn(); } catch (x) { setErr(x.message); setBusy(false); }
+  };
+  const forgot = async (e) => {
+    e.preventDefault(); setErr(''); setBusy(true);
+    try { await api('/api/auth/forgot', { email }); go('sent'); } catch (x) { setErr(x.message); }
     setBusy(false);
   };
-  const verify = async (e) => {
-    e.preventDefault(); setErr(''); setBusy(true);
-    try { await api('/api/auth/verify', { email, code }); onIn(); } catch (x) { setErr(x.message); setBusy(false); }
+  const emailBox = html`<label class="lab">Email<input class="in" type="email" autocomplete="email" required value=${email} onInput=${(e) => setEmail(e.target.value)} /></label>`;
+  let body;
+  if (step === 'in') body = html`
+    <h1 id="signin">Sign in</h1>
+    <form class="stack" onSubmit=${signIn}>
+      ${emailBox}
+      <${Password} label="Password" value=${password} set=${setPassword} />
+      ${err && html`<p class="err" role="alert">${err}</p>`}
+      <button class="btn" disabled=${busy}>${busy ? 'Signing in…' : 'Sign in'}</button>
+    </form>
+    <button class="linkbtn" onClick=${() => go('forgot')}>Forgot password?</button>`;
+  else if (step === 'forgot') body = html`
+    <div><h1 id="signin">Forgot password</h1><p class="muted">Type your email. We send you a link to choose a new password.</p></div>
+    <form class="stack" onSubmit=${forgot}>
+      ${emailBox}
+      ${err && html`<p class="err" role="alert">${err}</p>`}
+      <button class="btn" disabled=${busy}>${busy ? 'Sending…' : 'Send link'}</button>
+    </form>
+    <button class="linkbtn" onClick=${() => go('in')}>Back to sign in</button>`;
+  else body = html`
+    <div><h1 id="signin">Check your email</h1><p class="muted">If <b>${email}</b> can sign in here, a link to choose a new password is on its way. It works for 1 hour.</p></div>
+    <p class="muted">No email? Check your spam folder. If it still does not come, ask the Cradlewell team to check the email they have for you.</p>
+    <button class="btn2" onClick=${() => go('in')}>Back to sign in</button>`;
+  return html`<div class="center"><section class="card signin" aria-labelledby="signin"><${Brand} line="Experts dashboard" />${body}</section></div>`;
+}
+
+// The page a "Forgot password" email links to: /#reset=<token>.
+function ResetPassword({ token }) {
+  const [pw, setPw] = useState('');
+  const [again, setAgain] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const toSignIn = () => { history.replaceState(null, '', '/'); location.reload(); };
+  const save = async (e) => {
+    e.preventDefault();
+    const bad = newPasswordProblem(pw, again);
+    if (bad) { setErr(bad); return; }
+    setErr(''); setBusy(true);
+    try { await api('/api/auth/reset', { token, password: pw }); setDone(true); } catch (x) { setErr(x.message); }
+    setBusy(false);
   };
-  return html`<div class="center"><section class="card signin" aria-labelledby="signin">
-    <${Brand} line="Experts dashboard" />
-    ${step === 'email' ? html`
-      <div><h1 id="signin">Sign in</h1><p class="muted">Use the email the Cradlewell team has for you. We send a 6-digit code to it.</p></div>
-      <form class="stack" onSubmit=${ask}>
-        <label class="lab">Email<input class="in" type="email" autocomplete="email" required value=${email} onInput=${(e) => setEmail(e.target.value)} /></label>
+  return html`<div class="center"><section class="card signin" aria-labelledby="reset"><${Brand} line="Experts dashboard" />
+    ${done ? html`
+      <div><h1 id="reset">Password changed</h1><p class="muted">Sign in with your email and your new password.</p></div>
+      <button class="btn" onClick=${toSignIn}>Go to sign in</button>` : html`
+      <div><h1 id="reset">Choose a new password</h1><p class="muted">At least 8 characters.</p></div>
+      <form class="stack" onSubmit=${save}>
+        <${Password} label="New password" value=${pw} set=${setPw} auto="new-password" />
+        <${Password} label="Confirm new password" value=${again} set=${setAgain} auto="new-password" />
         ${err && html`<p class="err" role="alert">${err}</p>`}
-        <button class="btn" disabled=${busy}>${busy ? 'Sending…' : 'Send code'}</button>
-      </form>` : html`
-      <div><h1 id="signin">Check your email</h1><p class="muted">If <b>${email}</b> has access, a 6-digit code is on its way. It works for 10 minutes.</p></div>
-      <form class="stack" onSubmit=${verify}>
-        <label class="lab">6-digit code<input class="in code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required value=${code} onInput=${(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} /></label>
-        ${err && html`<p class="err" role="alert">${err}</p>`}
-        <button class="btn" disabled=${busy || code.length !== 6}>${busy ? 'Checking…' : 'Sign in'}</button>
+        <button class="btn" disabled=${busy}>${busy ? 'Saving…' : 'Save password'}</button>
       </form>
-      <p class="muted">No email? Check your spam folder. If it still does not come, ask the Cradlewell team to check the email they have for you.</p>
-      <div class="row"><button class="btn2" onClick=${() => { setStep('email'); setErr(''); }}>Use a different email</button><button class="btn2" disabled=${busy} onClick=${ask}>Send a new code</button></div>`}
+      <button class="linkbtn" onClick=${toSignIn}>Back to sign in</button>`}
   </section></div>`;
 }
 
+// Change password while signed in: the current one, then the new one twice.
+function ChangePassword({ onDone, onClose }) {
+  const ref = useRef();
+  const [cur, setCur] = useState('');
+  const [pw, setPw] = useState('');
+  const [again, setAgain] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { ref.current.showModal(); }, []);
+  const save = async (e) => {
+    e.preventDefault();
+    const bad = newPasswordProblem(pw, again);
+    if (bad) { setErr(bad); return; }
+    setErr(''); setBusy(true);
+    try { await api('/api/me/password', { current: cur, next: pw }); toast('Password changed. Use it next time you sign in.'); onDone(); } catch (x) { setErr(x.message); setBusy(false); }
+  };
+  return html`<dialog class="ask" ref=${ref} aria-labelledby="pw-t" onCancel=${(e) => { e.preventDefault(); onClose(); }}>
+    <h2 id="pw-t">Change password</h2>
+    <form class="stack" onSubmit=${save}>
+      <${Password} label="Current password" value=${cur} set=${setCur} />
+      <${Password} label="New password" value=${pw} set=${setPw} auto="new-password" />
+      <${Password} label="Confirm new password" value=${again} set=${setAgain} auto="new-password" />
+      ${err && html`<p class="err" role="alert">${err}</p>`}
+      <div class="row end">
+        <button type="button" class="btn2" onClick=${onClose}>Cancel</button>
+        <button class="btn" disabled=${busy}>${busy ? 'Saving…' : 'Save password'}</button>
+      </div>
+    </form>
+  </dialog>`;
+}
+
 // ---------- layout ----------
-function Shell({ me, line, nav, page, go, title, note, signOut, children }) {
+const initials = (name) => String(name ?? '').replace(/\./g, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+const Ico = ({ d }) => html`<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICONS = {
+  user: html`<circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" />`,
+  lock: html`<rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /><path d="M12 15v2" />`,
+  out: html`<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 17l-5-5 5-5" /><path d="M5 12h11" />`,
+  up: html`<path d="M7 14l5-5 5 5" />`,
+};
+
+// The person at the bottom of the sidebar: name and what they do. Click: My Profile, Change password, Sign out.
+function Me({ me, onPick }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef();
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (!ref.current?.contains(e.target)) setOpen(false); };
+    const esc = (e) => { if (e.key === 'Escape') { setOpen(false); ref.current?.querySelector('.mebtn')?.focus(); } };
+    document.addEventListener('pointerdown', away); document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  const pick = (k) => { setOpen(false); onPick(k); };
+  return html`<div class="me" ref=${ref}>
+    ${open && html`<div class="memenu" role="menu" aria-label="Your account">
+      <div class="mehead"><span class="av">${initials(me.name)}</span><div><b>${me.name}</b><span>${me.designation}</span><span>${me.email}</span></div></div>
+      <button role="menuitem" onClick=${() => pick('profile')}><${Ico} d=${ICONS.user} />My Profile</button>
+      <button role="menuitem" onClick=${() => pick('password')}><${Ico} d=${ICONS.lock} />Change Password</button>
+      <hr />
+      <button role="menuitem" class="bad" onClick=${() => pick('out')}><${Ico} d=${ICONS.out} />Sign Out</button>
+    </div>`}
+    <button class="mebtn" aria-haspopup="menu" aria-expanded=${open} onClick=${() => setOpen(!open)}>
+      <span class="av">${initials(me.name)}</span>
+      <span class="mename"><b>${me.name}</b><span>${me.designation}</span></span>
+      <span class=${`chev${open ? ' open' : ''}`}><${Ico} d=${ICONS.up} /></span>
+    </button>
+  </div>`;
+}
+
+// My Profile: what the Cradlewell team has for them (read only).
+function Profile({ me, onClose }) {
+  const ref = useRef();
+  useEffect(() => { ref.current.showModal(); }, []);
+  const p = me.profile;
+  const rows = [['Name', me.name], ['Role', me.designation], ['Email', me.email]];
+  if (p) {
+    const kinds = [p.teaches?.group && 'Group classes', p.teaches?.one && '1-to-1 sessions'].filter(Boolean).join(' and ');
+    if (kinds) rows.push(['Teaches', kinds]);
+    rows.push(['Meetings on', p.meeting], ['Bookings', p.calUrl ? html`<a href=${p.calUrl} target="_blank" rel="noopener noreferrer">${p.calUrl.replace(/^https:\/\//, '')}</a>` : 'Cradlewell calendar']);
+  }
+  return html`<dialog class="ask profile" ref=${ref} aria-labelledby="pf-t" onCancel=${(e) => { e.preventDefault(); onClose(); }}>
+    <div class="mehead big"><span class="av">${initials(me.name)}</span><div><h2 id="pf-t">${me.name}</h2><span>${me.designation}</span></div></div>
+    <dl class="pf">${rows.map(([k, v]) => html`<dt>${k}</dt><dd>${v || '—'}</dd>`)}</dl>
+    ${p && html`<p class="muted">To change these details, ask the Cradlewell team.</p>`}
+    <div class="row end"><button class="btn2" onClick=${onClose}>Close</button></div>
+  </dialog>`;
+}
+
+function Shell({ me, line, nav, page, go, title, signOut, children }) {
   const [asking, setAsking] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const [profile, setProfile] = useState(false);
+  const [dflt, setDflt] = useState(!!me.defaultPassword);
+  const onPick = (k) => (k === 'profile' ? setProfile(true) : k === 'password' ? setChanging(true) : setAsking(true));
   return html`<div class="shell">
     <aside class="side">
       <${Brand} line=${line} />
@@ -123,18 +267,19 @@ function Shell({ me, line, nav, page, go, title, note, signOut, children }) {
           <button class=${`nb${(t.subs.length ? t.subs.some((s) => s.key === page) : t.key === page) ? ' on' : ''}`} aria-current=${!t.subs.length && t.key === page ? 'page' : undefined} onClick=${() => go(t.subs.length ? t.subs[0].key : t.key)}>${t.label}</button>`)}
       </nav>
       <div class="sidefoot">
-        ${note && html`<p class="sidenote">${note}</p>`}
-        <div class="who"><b>${me.name}</b><span>${me.email}</span></div>
-        <button class="nb out" onClick=${() => setAsking(true)}>Sign out</button>
+        <${Me} me=${me} onPick=${onPick} />
       </div>
     </aside>
     <main class="main">
+      ${dflt && html`<div class="warn pwwarn" role="status"><span>You are still using the default password. Change it so only you can sign in.</span><button class="btn" onClick=${() => setChanging(true)}>Change password</button></div>`}
       <header class="top">
         <div><h1>${title}</h1></div>
       </header>
       ${children}
     </main>
-    ${asking && html`<${Ask} title="Sign out?" text="To sign in again you will need a new code sent to your email." no="Stay signed in" yes="Sign out" onYes=${signOut} onNo=${() => setAsking(false)} />`}
+    ${asking && html`<${Ask} title="Sign out?" text="To sign in again you will need your email and password." no="Stay signed in" yes="Sign out" onYes=${signOut} onNo=${() => setAsking(false)} />`}
+    ${changing && html`<${ChangePassword} onDone=${() => { setChanging(false); setDflt(false); }} onClose=${() => setChanging(false)} />`}
+    ${profile && html`<${Profile} me=${me} onClose=${() => setProfile(false)} />`}
   </div>`;
 }
 
@@ -211,7 +356,7 @@ function Expert({ me, signOut }) {
   // The From / To dates of Upcoming and Completed, in the bar next to the sub-tabs. Another page: no dates.
   const [range, setRange] = useState({ from: '', to: '' });
   useEffect(() => { setRange({ from: '', to: '' }); }, [page]);
-  const shell = (children) => html`<${Shell} me=${me} line=${data?.me?.designation || 'Experts dashboard'} nav=${nav} page=${page} go=${go} title=${title} signOut=${signOut}>${children}</${Shell}>`;
+  const shell = (children) => html`<${Shell} me=${me} line="Experts dashboard" nav=${nav} page=${page} go=${go} title=${title} signOut=${signOut}>${children}</${Shell}>`;
   if (!data) return shell(err ? html`<p class="err" role="alert">${err}</p>` : html`<p class="muted">Loading…</p>`);
   if (!page) return shell(html`<p class="empty">You have no group classes or 1-to-1 sessions in the admin dashboard yet.</p>`);
   const today = data.now.date;
@@ -316,36 +461,25 @@ function Connections({ conns, me, reload }) {
       no="Keep connected" yes="Disconnect" onYes=${leave} onNo=${() => setLeaving(null)} />`}`;
 }
 
-// "My times", laid out like a Cal.com booking page: the month on the left, the chosen day's times on the right.
-const LONG_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+// "My times", laid out like Cal.com's availability page: Weekly hours (each day on or off, with one or more ranges),
+// Date overrides (days off, kept as leave), the time zone, and Save. On Cal.com: the same hours, read only.
 const FULL_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const dowOf = (d) => new Date(`${d}T00:00:00Z`).getUTCDay();
-const nth = (n) => `${n}${n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'}`;
 const calTime = (t, h24) => (h24 ? t : fmtTime(t).replace(' ', '').toLowerCase());
-const addMonth = (m, n) => { const x = new Date(`${m}-01T00:00:00Z`); x.setUTCMonth(x.getUTCMonth() + n); return x.toISOString().slice(0, 7); };
-
-// One month. kind(date): 'open' (families can book), 'off', 'leave' or 'past'; marked(date): sessions booked then.
-function MonthCal({ today, last, month, setMonth, picked, pick, kind, marked = () => false }) {
-  const [y, m] = month.split('-').map(Number);
-  const lead = dowOf(`${month}-01`), n = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const dates = Array.from({ length: n }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
-  return html`<div class="mon">
-    <div class="mhead">
-      <h3><b>${LONG_MONTHS[m - 1]}</b> <span class="muted">${y}</span></h3>
-      <div class="mnav">
-        <button aria-label="Previous month" disabled=${month <= today.slice(0, 7)} onClick=${() => setMonth(addMonth(month, -1))}>‹</button>
-        <button aria-label="Next month" disabled=${month >= last.slice(0, 7)} onClick=${() => setMonth(addMonth(month, 1))}>›</button>
-      </div>
-    </div>
-    <div class="mgrid" role="grid">
-      ${DAYS.map((d) => html`<div class="dow" aria-hidden="true">${d.toUpperCase()}</div>`)}
-      ${Array.from({ length: lead }, () => html`<div></div>`)}
-      ${dates.map((d) => { const k = d > last ? 'past' : kind(d); return html`<button class=${`cday ${k}${d === today ? ' today' : ''}`} aria-pressed=${d === picked}
-        disabled=${k === 'past'} aria-label=${`${fmtDate(d)}${k === 'open' ? ', open' : k === 'leave' ? ', on leave' : k === 'off' ? ', not available' : ''}${marked(d) ? ', sessions booked' : ''}`}
-        onClick=${() => pick(d)}>${Number(d.slice(8))}${marked(d) && html`<span class="bk" aria-hidden="true"></span>`}</button>`; })}
-    </div>
-  </div>`;
-}
+const STEPS = [15, 20, 30, 45, 60, 90, 120];
+const mins = (n) => (n < 60 ? `${n} minutes` : n % 60 ? `${Math.floor(n / 60)} h ${n % 60} min` : n === 60 ? '1 hour' : `${n / 60} hours`);
+// Cal.com session lengths to pick from (and the one set now, if it is another).
+const CAL_LENGTHS = [15, 20, 30, 45, 50, 60, 75, 90, 120];
+const toM = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const toT = (m) => (m >= 1440 ? '23:59' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+const WEEK = [0, 1, 2, 3, 4, 5, 6];
+// A time picker like Cal.com's: every 15 minutes, shown as 9:45am (a saved time off the quarter hours is offered too).
+const QUARTERS = Array.from({ length: 96 }, (_, i) => toT(i * 15)).concat('23:59');
+const TimePick = ({ value, label, onChange }) => html`<select class="in tin" aria-label=${label} value=${value} onChange=${(e) => onChange(e.target.value)}>
+  ${(QUARTERS.includes(value) ? QUARTERS : [...QUARTERS, value].sort()).map((x) => html`<option value=${x}>${calTime(x)}</option>`)}</select>`;
+const Plus = () => html`<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+const Copy = () => html`<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`;
+const Cross = () => html`<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+const sameHours = (a, b) => JSON.stringify(WEEK.map((d) => a?.[d] ?? [])) === JSON.stringify(WEEK.map((d) => b?.[d] ?? []));
 
 // A booked session in the day's list: the time, who, and Reschedule (the Change form, under it).
 function BookedSlot({ x, h24, onMoved }) {
@@ -370,148 +504,180 @@ function MoveFirst({ list, message, h24, onMoved }) {
   </div>`;
 }
 
+// The Weekly hours rows. edit: {set(d, list), turn(d, on), addRange(d), editRange(d, i, k, v), copying, setCopying,
+// applyCopy}; without edit the rows are read only.
+function WeekRows({ hours, edit }) {
+  return WEEK.map((d) => {
+    const r = hours[d] ?? [], on = r.length > 0;
+    if (!edit) return html`<div class="wkrow">
+      <span class="switch"><input type="checkbox" checked=${on} disabled aria-label=${`${FULL_DAYS[d]}: ${on ? 'available' : 'unavailable'}`} /><span class="knob" aria-hidden="true"></span><b class="wkday">${FULL_DAYS[d]}</b></span>
+      <div class="wkranges">${on ? r.map((x) => html`<div class="wkr"><span class="in ro tin">${calTime(x.start)}</span><span class="dash" aria-hidden="true">–</span><span class="in ro tin">${calTime(x.end)}</span></div>`) : html`<span class="muted wkoff">Unavailable</span>`}</div>
+    </div>`;
+    const { copying, setCopying } = edit;
+    return html`<div class="wkrow">
+      <label class="switch"><input type="checkbox" checked=${on} onChange=${(e) => edit.turn(d, e.target.checked)} /><span class="knob" aria-hidden="true"></span><b class="wkday">${FULL_DAYS[d]}</b></label>
+      <div class="wkranges">${on ? r.map((x, i) => html`<div class="wkr">
+          <${TimePick} label=${`${FULL_DAYS[d]} from`} value=${x.start} onChange=${(v) => edit.editRange(d, i, 'start', v)} />
+          <span class="dash" aria-hidden="true">–</span>
+          <${TimePick} label=${`${FULL_DAYS[d]} until`} value=${x.end} onChange=${(v) => edit.editRange(d, i, 'end', v)} />
+          <button class="ib" aria-label=${`Remove ${calTime(x.start)} to ${calTime(x.end)} on ${FULL_DAYS[d]}`} onClick=${() => edit.set(d, r.filter((_, j) => j !== i))}><${Cross} /></button>
+        </div>`) : html`<span class="muted wkoff">Unavailable</span>`}</div>
+      <div class="wkact">
+        <button class="ib box" aria-label=${`Add hours on ${FULL_DAYS[d]}`} title="Add hours" onClick=${() => edit.addRange(d)}><${Plus} /></button>
+        <button class="ib box" aria-label=${`Copy ${FULL_DAYS[d]}'s hours to other days`} title="Copy to other days" aria-expanded=${copying?.from === d} onClick=${() => setCopying(copying?.from === d ? null : { from: d, to: new Set() })}><${Copy} /></button>
+      </div>
+      ${copying?.from === d && html`<div class="wkcopy" role="group" aria-label=${`Copy ${FULL_DAYS[d]}'s hours to`}>
+        <b class="small">Copy times to</b>
+        ${WEEK.filter((x) => x !== d).map((x) => html`<label class="ck"><input type="checkbox" checked=${copying.to.has(x)} onChange=${(e) => { const to = new Set(copying.to); if (e.target.checked) to.add(x); else to.delete(x); setCopying({ ...copying, to }); }} />${FULL_DAYS[x]}</label>`)}
+        <div class="row"><button class="btn2 sm" onClick=${() => setCopying({ ...copying, to: new Set(WEEK.filter((x) => x !== d)) })}>Select all</button><span class="grow"></span>
+          <button class="btn2 sm" onClick=${() => setCopying(null)}>Cancel</button><button class="btn sm" disabled=${!copying.to.size} onClick=${edit.applyCopy}>Apply</button></div>
+      </div>`}
+    </div>`;
+  });
+}
+
+// The editing helpers for WeekRows, over a hours state.
+function useWeekEdit(hours, setHours, onChange = () => {}) {
+  const [copying, setCopying] = useState(null); // {from, to: Set}
+  if (!hours) return null;
+  const set = (d, list) => { setHours({ ...hours, [d]: list }); onChange(); };
+  return {
+    copying, setCopying, set,
+    turn: (d, on) => set(d, on ? (WEEK.map((x) => hours[x]).find((x) => x?.length) ?? [{ start: '09:00', end: '17:00' }]).map((x) => ({ ...x })) : []),
+    addRange: (d) => {
+      const r = hours[d] ?? [], last = r.at(-1);
+      const st = last ? Math.min(toM(last.end) + 60, 1380) : 540;
+      set(d, [...r, { start: toT(st), end: toT(Math.min(st + 60, 1439)) }]);
+    },
+    editRange: (d, i, k, v) => set(d, (hours[d] ?? []).map((x, j) => (j === i ? { ...x, [k]: v } : x))),
+    applyCopy: () => { const src = hours[copying.from] ?? []; const next = { ...hours }; for (const d of copying.to) next[d] = src.map((x) => ({ ...x })); setHours(next); setCopying(null); onChange(); },
+  };
+}
+
+const weekCard = (rows, sub) => html`<section class="card wk" aria-labelledby="wk-h">
+  <header class="wkhead"><h2 id="wk-h">Weekly hours</h2><p class="muted">${sub}</p></header>${rows}</section>`;
+const zoneBox = (tz) => html`<div class="lab">Timezone<div class="in ro">${tz || 'Asia/Kolkata'}</div></div>`;
+
+// Cal.com date overrides, edited with the week and saved with it: a date unavailable, or its own hours.
+function CalOverrides({ list, setList, today }) {
+  const [adding, setAdding] = useState(null); // {date, unavailable, ranges}
+  const add = () => {
+    if (!adding.date) return toast('Choose a date.', true);
+    setList([...list.filter((o) => o.date !== adding.date), adding].sort((a, b) => a.date.localeCompare(b.date)));
+    setAdding(null);
+  };
+  const shown = list.filter((o) => o.date >= today);
+  return html`<section class="card wk" aria-labelledby="ov-h">
+    <header class="wkhead row"><div class="grow"><h2 id="ov-h">Date overrides</h2><p class="muted">Add dates when your availability changes from your daily hours</p></div>
+      ${!adding && html`<button class="btn2" onClick=${() => setAdding({ date: '', unavailable: true, ranges: [{ start: '09:00', end: '17:00' }] })}><${Plus} /> Add an override</button>`}</header>
+    ${shown.map((o) => html`<div class="wkrow ov"><div class="grow"><b>${fmtDate(o.date)}</b><div class="muted small">${o.unavailable ? 'Unavailable' : o.ranges.map((r) => `${calTime(r.start)} – ${calTime(r.end)}`).join(', ')}</div></div>
+      <button class="ib box" aria-label=${`Remove the override on ${fmtDate(o.date)}`} title="Remove" onClick=${() => setList(list.filter((x) => x !== o))}><${Cross} /></button></div>`)}
+    ${adding && html`<div class="wkpad stack">
+      <div class="fields">
+        <label class="lab">Date<input class="in" type="date" required min=${today} value=${adding.date} onInput=${(e) => setAdding({ ...adding, date: e.target.value })} /></label>
+        <label class="switch"><input type="checkbox" checked=${adding.unavailable} onChange=${(e) => setAdding({ ...adding, unavailable: e.target.checked })} /><span class="knob" aria-hidden="true"></span>Unavailable all day</label>
+      </div>
+      ${!adding.unavailable && html`<div class="wkranges">${adding.ranges.map((r, i) => html`<div class="wkr">
+        <${TimePick} label="From" value=${r.start} onChange=${(v) => setAdding({ ...adding, ranges: adding.ranges.map((x, j) => (j === i ? { ...x, start: v } : x)) })} />
+        <span class="dash" aria-hidden="true">–</span>
+        <${TimePick} label="Until" value=${r.end} onChange=${(v) => setAdding({ ...adding, ranges: adding.ranges.map((x, j) => (j === i ? { ...x, end: v } : x)) })} />
+      </div>`)}</div>`}
+      <div class="row"><button class="btn2" onClick=${() => setAdding(null)}>Cancel</button><button class="btn" onClick=${add}>Add override</button></div>
+    </div>`}
+  </section>`;
+}
+
 function Times() {
   const [t, setT] = useState(null);
   const [err, setErr] = useState('');
-  const [month, setMonth] = useState('');
-  const [picked, setPicked] = useState('');
-  const [h24, setH24] = useState(false);
-  const [adding, setAdding] = useState('');
+  const [hours, setHours] = useState(null); // the page's copy, saved with Save
+  const [step, setStep] = useState(60);
+  const [ovs, setOvs] = useState([]); // Cal.com date overrides, the page's copy
+  const [len, setLen] = useState(null); // Cal.com session length (minutes), the page's copy
   const [busy, setBusy] = useState(false);
   const [clash, setClash] = useState(null); // {message, list}
-  const [lv, setLv] = useState({ from: '', to: '', reason: '' });
+  const [lv, setLv] = useState(null); // the Add an override form (Cradlewell calendar): {from, to, reason}
   const [removing, setRemoving] = useState(null);
-  const [calMonths, setCalMonths] = useState({}); // On Cal.com: month -> {open} or {error}, loaded as the expert moves
-  const load = () => api('/api/expert/times').then((x) => {
-    setT(x); setErr('');
-    if (x.calendar === 'cal') setCalMonths((c) => ({ ...c, [x.month]: x }));
-    setPicked((p) => p || (x.calendar === 'cal' ? Object.keys(x.open ?? {}).sort()[0] : null) || x.today);
-    setMonth((m) => m || x.today.slice(0, 7));
+  const load = (fresh) => api(`/api/expert/times${fresh ? '?fresh=1' : ''}`).then((x) => {
+    setT(x); setHours(x.hours ?? null); setStep(x.step ?? 60); setOvs(x.overrides ?? []); setLen(x.event?.length ?? null); setErr('');
   }, (x) => setErr(x.message));
   useEffect(() => { load(); }, []);
-  // On Cal.com: the month's free times, asked for again each time the month is shown and whenever the expert comes
-  // back to this page (e.g. from changing them in Cal.com), so changes show at once. What was loaded stays meanwhile.
-  const calLoad = (m, fresh) => {
-    setCalMonths((c) => (c[m]?.open ? c : { ...c, [m]: { loading: true } }));
-    api(`/api/expert/times?month=${m}${fresh ? '&fresh=1' : ''}`).then((x) => setCalMonths((c) => ({ ...c, [m]: x })),
-      (x) => setCalMonths((c) => (c[m]?.open ? c : { ...c, [m]: { error: x.message } })));
-  };
-  useEffect(() => { if (t?.calendar === 'cal' && month && month !== t.month) calLoad(month, false); }, [t, month]);
-  useEffect(() => {
-    if (t?.calendar !== 'cal') return;
-    const back = () => { if (document.visibilityState === 'visible') calLoad(month, true); };
-    document.addEventListener('visibilitychange', back); window.addEventListener('focus', back);
-    return () => { document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
-  }, [t, month]);
-  const goMonth = (m) => {
-    setMonth(m);
-    const first = Object.keys(calMonths[m]?.open ?? {}).sort()[0];
-    setPicked(first ?? (m === t.today.slice(0, 7) ? t.today : `${m}-01`)); setClash(null);
-  };
-  useEffect(() => { // a month just loaded while the expert is on it: choose its first free day
-    const c = calMonths[month];
-    if (t?.calendar === 'cal' && c?.open && picked.slice(0, 7) === month && !(c.open[picked] ?? []).length) {
-      const first = Object.keys(c.open).sort()[0];
-      if (first) setPicked(first);
-    }
-  }, [calMonths]);
+  useEffect(() => { // On Cal.com: back from changing the hours there, read them again
+    if (t?.calendar !== 'cal') return undefined;
+    const back = () => { if (document.visibilityState === 'visible') load(true); };
+    document.addEventListener('visibilitychange', back);
+    return () => document.removeEventListener('visibilitychange', back);
+  }, [t?.calendar]);
+  const edit = useWeekEdit(hours, setHours, () => setClash(null));
   if (!t) return err ? html`<p class="err" role="alert">${err}</p>` : html`<p class="muted">Loading…</p>`;
-  const pick = (d) => { setPicked(d); setClash(null); setAdding(''); };
-  const last = t.last;
-  const head = html`<div class="tph">
-    <h3><b>${DAYS[dowOf(picked)]}</b> <span class="muted">${nth(Number(picked.slice(8)))}</span></h3>
-    <div class="seg" role="group" aria-label="Time format">
-      <button aria-pressed=${!h24} class=${h24 ? '' : 'on'} onClick=${() => setH24(false)}>12h</button>
-      <button aria-pressed=${h24} class=${h24 ? 'on' : ''} onClick=${() => setH24(true)}>24h</button>
-    </div>
-  </div>`;
-
-  // On Cal.com: the free times from Cal.com, read only.
-  if (t.calendar === 'cal') {
-    const c = calMonths[month] ?? { loading: true };
-    const open = c.open ?? {};
-    return html`
-      <div class="card tcal">
-        <${MonthCal} today=${t.today} last=${last} month=${month} setMonth=${goMonth} picked=${picked} pick=${pick}
-          kind=${(d) => (d < t.today ? 'past' : (open[d] ?? []).length ? 'open' : 'off')} />
-        <div class="tpanel">
-          ${head}
-          ${c.loading ? html`<p class="muted">Loading your Cal.com times…</p>` : c.error ? html`<p class="err" role="alert">${c.error}</p>` : (open[picked] ?? []).length
-            ? html`<div class="tslots">${open[picked].map((x) => html`<div class="tslot center"><span class="dot" aria-hidden="true"></span><b>${calTime(x, h24)}</b></div>`)}</div>`
-            : html`<p class="muted">No free times on this day.</p>`}
-        </div>
-      </div>`;
-  }
-
-  const day = dowOf(picked), dayName = FULL_DAYS[day];
-  const times = t.week[day] ?? [];
-  const leaveOn = (d) => t.leaves.find((l) => d >= l.from && d <= l.to);
-  const leave = leaveOn(picked);
-  const booked = t.booked.filter((x) => x.date === picked);
-  const kind = (d) => (d < t.today ? 'past' : leaveOn(d) ? 'leave' : (t.week[dowOf(d)] ?? []).length ? 'open' : 'off');
-  const isPast = (time) => picked === t.today && time <= (t.now ?? '');
-  // The day's list: its weekly times, with what is booked in place (a session at another time is listed too).
-  const rows = [...new Set([...(leave ? [] : times), ...booked.map((x) => x.start)])].sort()
-    .map((time) => ({ time, session: booked.find((x) => x.start === time) }));
-  const failed = (x) => { if (x.conflicts) setClash({ message: x.message, list: x.conflicts }); else toast(x.message, true); };
   const run = async (fn, done) => {
     setBusy(true); setClash(null);
-    try { await fn(); toast(done); await load(); } catch (x) { failed(x); }
+    try { await fn(); toast(done); await load(); } catch (x) { if (x.conflicts) setClash({ message: x.message, list: x.conflicts }); else toast(x.message, true); }
     setBusy(false);
   };
-  const saveDay = (list) => run(() => api('/api/expert/times', { week: { ...t.week, [day]: list } }),
-    list.length ? `Saved. Families can book these times every ${dayName}.` : `${dayName}s are off now. Families cannot book you then.`);
-  const addTime = () => { if (adding && !times.includes(adding)) saveDay([...times, adding].sort()); setAdding(''); };
-  const dayOff = () => run(() => api('/api/expert/leave', { from: picked, to: picked, reason: 'Day off' }), `${fmtDate(picked, t.today)} is off. Families cannot book you that day.`);
+  const saveBar = (dirty, onSave, onUndo, left) => html`<div class="wkbar"><span class="muted">${dirty ? 'Unsaved changes' : left}</span>
+    ${dirty && html`<button class="btn2" disabled=${busy} onClick=${onUndo}>Undo</button>`}
+    <button class="btn" disabled=${!dirty || busy} onClick=${onSave}>${busy ? 'Saving…' : 'Save'}</button></div>`;
+  // Booked sessions in the way of a save: each one moved drops off the list.
   const moved = async (id) => { setClash((c) => (c && c.list.length > 1 ? { ...c, list: c.list.filter((x) => x.sessionId !== id) } : null)); await load(); };
-  const addLeave = (e) => {
-    e.preventDefault();
-    run(async () => { await api('/api/expert/leave', lv); setLv({ from: '', to: '', reason: '' }); }, 'Leave added. Families cannot book you on these days.');
-  };
-  const removeLeave = async () => {
-    await run(() => api('/api/expert/leave/remove', { id: removing.id }), 'Leave removed. Families can book you on these days again.');
-    setRemoving(null);
-  };
+  const clashList = clash && html`<${MoveFirst} list=${clash.list} message=${clash.message} h24=${false} onMoved=${moved} />`;
+
+  // On Cal.com without a key (the owner adds each expert's key): the hours their free times show, read only.
+  if (t.calendar === 'cal' && !t.editable) {
+    return html`<div class="wkbar"><span class="muted">From your Cal.com account</span><a class="btn2" href="https://app.cal.com/availability" target="_blank" rel="noopener noreferrer">Edit in Cal.com</a></div>
+      <div class="wkpage"><div class="stack">
+        ${weekCard(t.error ? html`<p class="err wkpad" role="alert">${t.error}</p>` : html`<${WeekRows} hours=${t.hours} />`, 'The times you are available each day')}
+      </div><aside class="wkside">${zoneBox()}</aside></div>`;
+  }
+
+  // On Cal.com with a key: their Cal.com schedule, changed here and saved to Cal.com.
+  if (t.calendar === 'cal') {
+    const dirty = !sameHours(hours, t.hours) || JSON.stringify(ovs) !== JSON.stringify(t.overrides) || len !== (t.event?.length ?? null);
+    const save = () => run(() => api('/api/expert/times', { hours, overrides: ovs, ...(len && { length: len }) }), 'Saved to Cal.com. Families can book you in these hours.');
+    const lengths = [...new Set([...CAL_LENGTHS, ...(t.event?.length ? [t.event.length] : [])])].sort((a, b) => a - b);
+    return html`${saveBar(dirty, save, () => { setHours(t.hours); setOvs(t.overrides); setLen(t.event?.length ?? null); setClash(null); }, t.schedule?.name ? `Cal.com schedule: ${t.schedule.name}` : '')}
+      ${clashList}
+      <div class="wkpage"><div class="stack">
+        ${weekCard(html`<${WeekRows} hours=${hours} edit=${edit} />`, 'Set the times you are available each day')}
+        <${CalOverrides} list=${ovs} setList=${setOvs} today=${t.today} />
+      </div>
+      <aside class="wkside">${zoneBox(t.schedule?.timeZone)}
+        ${len && html`<label class="lab">Session length
+          <select class="in" value=${len} onChange=${(e) => setLen(Number(e.target.value))}>${lengths.map((n) => html`<option value=${n}>${mins(n)}</option>`)}</select></label>`}</aside></div>`;
+  }
+
+  // The Cradlewell calendar: weekly hours become start times; date overrides are leave.
+  const dirty = !sameHours(hours, t.hours) || step !== t.step;
+  const save = () => run(() => api('/api/expert/times', { hours, step }), 'Saved. Families can book you in these hours.');
+  const addLeave = (e) => { e.preventDefault(); run(async () => { await api('/api/expert/leave', lv); setLv(null); }, 'Added. Families cannot book you on these days.'); };
+  const removeLeave = async () => { await run(() => api('/api/expert/leave/remove', { id: removing.id }), 'Removed. Families can book you on these days again.'); setRemoving(null); };
   const range = (l) => (l.from === l.to ? fmtDate(l.from, t.today) : `${fmtDate(l.from, t.today)} – ${fmtDate(l.to, t.today)}`);
   return html`
-    <div class="card tcal">
-      <div>
-        <${MonthCal} today=${t.today} last=${last} month=${month} setMonth=${setMonth} picked=${picked} pick=${pick} kind=${kind}
-          marked=${(d) => t.booked.some((x) => x.date === d)} />
-        <div class="legend" aria-hidden="true"><span><i class="lg open"></i>Open</span><span><i class="lg leave"></i>Leave</span><span><i class="lg dotbk"></i>Sessions booked</span><span><i class="lg off"></i>Not available</span></div>
+    ${saveBar(dirty, save, () => { setHours(t.hours); setStep(t.step); setClash(null); }, '')}
+    ${clashList}
+    <div class="wkpage">
+      <div class="stack">
+        ${weekCard(html`<${WeekRows} hours=${hours} edit=${edit} />`, 'Set the times you are available each day')}
+        <section class="card wk" aria-labelledby="ov-h">
+          <header class="wkhead row"><div class="grow"><h2 id="ov-h">Date overrides</h2><p class="muted">Add dates when you are not available, like leave or a day off</p></div>
+            ${!lv && html`<button class="btn2" onClick=${() => setLv({ from: '', to: '', reason: '' })}><${Plus} /> Add an override</button>`}</header>
+          ${t.leaves.map((l) => html`<div class="wkrow ov"><div class="grow"><b>${range(l)}</b><div class="muted small">Unavailable${l.reason ? ` · ${l.reason}` : ''}</div></div>
+            <button class="ib box" aria-label=${`Remove ${range(l)}`} title="Remove" onClick=${() => setRemoving(l)}><${Cross} /></button></div>`)}
+          ${lv && html`<form class="fields wkpad" onSubmit=${addLeave}>
+            <label class="lab">From<input class="in" type="date" required min=${t.today} value=${lv.from} onInput=${(e) => setLv({ ...lv, from: e.target.value, to: lv.to && lv.to >= e.target.value ? lv.to : e.target.value })} /></label>
+            <label class="lab">To<input class="in" type="date" required min=${lv.from || t.today} value=${lv.to} onInput=${(e) => setLv({ ...lv, to: e.target.value })} /></label>
+            <label class="lab grow">Reason (optional)<input class="in" maxlength="120" value=${lv.reason} onInput=${(e) => setLv({ ...lv, reason: e.target.value })} /></label>
+            <div class="row"><button type="button" class="btn2" onClick=${() => setLv(null)}>Cancel</button><button class="btn" disabled=${busy}>Mark unavailable</button></div>
+          </form>`}
+        </section>
       </div>
-      <div class="tpanel">
-        ${head}
-        ${leave ? html`<div class="tnote leave"><div class="grow"><b>On leave</b><div class="small">${range(leave)}${leave.reason ? ` · ${leave.reason}` : ''}</div></div>
-            <button class="btn2 sm" disabled=${busy} onClick=${() => setRemoving(leave)}>Remove leave</button></div>`
-          : html`<label class="switch"><input type="checkbox" checked=${times.length > 0} disabled=${busy}
-              onChange=${(e) => saveDay(e.target.checked ? [...(Object.values(t.week).find((x) => x.length) ?? ['10:00'])] : [])} /><span class="knob" aria-hidden="true"></span><b>Available on ${dayName}s</b></label>`}
-        ${rows.length ? html`<div class="tslots">${rows.map((r) => (r.session
-            ? html`<${BookedSlot} key=${r.session.sessionId} x=${r.session} h24=${h24} onMoved=${moved} />`
-            : html`<div class=${`tslot${isPast(r.time) ? ' gone' : ''}`}><span class="dot" aria-hidden="true"></span><b>${calTime(r.time, h24)}</b><span class="tw">${isPast(r.time) ? 'Passed' : 'Open'}</span>
-                <button class="x" disabled=${busy} aria-label=${`Remove ${calTime(r.time, h24)} on ${dayName}s`} title=${`Remove from every ${dayName}`} onClick=${() => saveDay(times.filter((y) => y !== r.time))}>×</button></div>`))}</div>`
-          : html`<p class="muted">${leave ? 'Families cannot book you on this day.' : `Not available on ${dayName}s.`}</p>`}
-        ${clash && html`<${MoveFirst} list=${clash.list} message=${clash.message} h24=${h24} onMoved=${moved} />`}
-        ${!leave && times.length > 0 && html`<div class="tadd">
-          <input class="in tin" type="time" aria-label=${`New start time on ${dayName}s`} value=${adding} onInput=${(e) => setAdding(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') addTime(); }} />
-          <button class="btn2" disabled=${!adding || busy} onClick=${addTime}>Add time</button>
-        </div>
-        <p class="muted small">Times repeat every ${dayName}. A session lasts as long as the service booked.</p>
-        ${picked >= t.today && html`<button class="btn2" disabled=${busy} onClick=${dayOff}>Take ${fmtDate(picked, t.today)} off</button>`}`}
-      </div>
+      <aside class="wkside">${zoneBox()}
+        <label class="lab">Session length
+          <select class="in" value=${step} onChange=${(e) => setStep(Number(e.target.value))}>${STEPS.map((n) => html`<option value=${n}>${n < 60 ? `${n} minutes` : n === 60 ? '1 hour' : `${n / 60} hours`}</option>`)}</select>
+          <span class="muted small">Families can start a session every ${step} minutes within your hours.</span></label>
+      </aside>
     </div>
-    <h2 class="h2">Leave for more days</h2>
-    <div class="card times">
-      ${t.leaves.length ? html`<div class="stack">${t.leaves.map((l) => html`<div class="conn"><div class="grow"><b>${range(l)}</b><div class="muted">${l.reason}</div></div>
-        <button class="btn2 danger" onClick=${() => setRemoving(l)}>Remove</button></div>`)}</div>` : html`<p class="muted">No leave coming up.</p>`}
-      <form class="fields" onSubmit=${addLeave}>
-        <label class="lab">From<input class="in" type="date" required min=${t.today} value=${lv.from} onInput=${(e) => setLv({ ...lv, from: e.target.value, to: lv.to && lv.to >= e.target.value ? lv.to : e.target.value })} /></label>
-        <label class="lab">To<input class="in" type="date" required min=${lv.from || t.today} value=${lv.to} onInput=${(e) => setLv({ ...lv, to: e.target.value })} /></label>
-        <label class="lab grow">Reason (optional)<input class="in" maxlength="120" value=${lv.reason} onInput=${(e) => setLv({ ...lv, reason: e.target.value })} /></label>
-        <button class="btn" disabled=${busy}>Add leave</button>
-      </form>
-    </div>
-    ${removing && html`<${Ask} title="Remove this leave?" text=${`Families can book you on ${range(removing)} again.`} no="Keep leave" yes="Remove" onYes=${removeLeave} onNo=${() => setRemoving(null)} />`}`;
+    ${removing && html`<${Ask} title="Remove this override?" text=${`Families can book you on ${range(removing)} again.`} no="Keep it" yes="Remove" onYes=${removeLeave} onNo=${() => setRemoving(null)} />`}`;
 }
 
 const counts = (c) => `${c.present} came · ${c.absent} absent`;
@@ -670,8 +836,8 @@ function Attendance({ p, reload, simple }) {
     setBusy(false);
   };
   const fu = p.followup;
-  // Filled in from Zoom or Google Meet: locked, nobody can change it here.
-  const locked = !!(p.att && p.attBy), lockNote = locked ? `Marked from ${APPS[p.attBy] ?? p.attBy}. It cannot be changed.` : '';
+  // Filled in from Zoom or Google Meet, or from their click on the Join link: locked, nobody can change it here.
+  const locked = !!(p.att && p.attBy), lockNote = locked ? (p.attBy === 'join' ? 'They joined with the email booked for this session. It cannot be changed.' : `Marked from ${APPS[p.attBy] ?? p.attBy}. It cannot be changed.`) : '';
   return html`<div class="stack">
     <div class="row">
       <div class="seg" role="group" aria-label=${`Attendance for ${p.name}`}>
@@ -881,42 +1047,78 @@ function Owner({ me, signOut }) {
     else if (cur === 'changes') body = html`<${OwnerChanges} list=${chg} reload=${reload} />`;
     else body = html`<${OwnerFollowups} list=${fus} reload=${reload} />`;
   }
-  return html`<${Shell} me=${me} line="Owner" nav=${nav} page=${cur} go=${go} title=${title} signOut=${signOut}
-    note="Only you see these pages. Every expert can sign in and do everything on their own dashboard.">
+  return html`<${Shell} me=${me} line="Owner" nav=${nav} page=${cur} go=${go} title=${title} signOut=${signOut}>
     ${err && html`<p class="err" role="alert">${err}</p>`}${body}</${Shell}>`;
+}
+
+// Each Cal.com expert's Cal.com API key: only the owner adds, changes or removes it (lets the expert change their
+// Cal.com hours on My times). The key itself never comes back to the page.
+function CalKey({ e, reload }) {
+  const [open, setOpen] = useState(false);
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const send = async (body, done) => {
+    setBusy(true);
+    try { await api('/api/owner/calkey', { proId: e.id, ...body }); toast(done); setOpen(false); setKey(''); await reload(); } catch (x) { toast(x.message, true); }
+    setBusy(false);
+  };
+  const save = (ev) => { ev.preventDefault(); send({ key }, `Cal.com key added for ${e.name}.`); };
+  const page = e.calUrl.replace(/^https?:\/\/(app\.)?cal\.com\//, '');
+  return html`<div class="calk">
+    <a class="calurl" href=${e.calUrl} target="_blank" rel="noopener noreferrer" title=${e.calUrl}>${page}</a>
+    ${open ? html`<form class="row nowrap" onSubmit=${save}>
+        <input class="in sm" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key" aria-label=${`Cal.com API key for ${e.name}`} value=${key} onInput=${(x) => setKey(x.target.value)} />
+        <button class="btn sm" disabled=${busy || !key.trim()}>${busy ? 'Saving…' : 'Save'}</button>
+        <button type="button" class="btn2 sm" onClick=${() => { setOpen(false); setKey(''); }}>Cancel</button></form>`
+      : html`<div class="row nowrap">
+        <span class=${`chip ${e.calKey ? 'green' : 'grey'}`}>${e.calKey ? 'Key added' : 'No key'}</span>
+        <button class="linkbtn" onClick=${() => setOpen(true)}>${e.calKey ? 'Change' : 'Add key'}</button>
+        ${e.calKey && html`<button class="linkbtn danger" disabled=${busy} onClick=${() => setRemoving(true)}>Remove</button>`}</div>`}
+    ${removing && html`<${Ask} title=${`Remove ${e.name}'s Cal.com key?`} text="They can then change their hours only in Cal.com." no="Keep key" yes="Remove"
+      onYes=${() => { setRemoving(false); send({ remove: true }, `Cal.com key removed for ${e.name}.`); }} onNo=${() => setRemoving(false)} />`}
+  </div>`;
 }
 
 function OwnerExperts({ data, reload }) {
   const [busy, setBusy] = useState('');
-  const [removing, setRemoving] = useState(null);
+  const [blocking, setBlocking] = useState(null);
   const setAccess = async (e, enabled) => {
-    setRemoving(null);
+    setBlocking(null);
     setBusy(e.id);
     try {
       await api('/api/owner/access', { proId: e.id, enabled });
-      toast(enabled ? `${e.name} can sign in again with ${e.email}.` : `${e.name} is blocked and signed out.`);
+      toast(enabled ? `${e.name} can sign in again.` : `${e.name} is blocked and signed out.`);
       await reload();
     } catch (x) { toast(x.message, true); }
     setBusy('');
   };
   if (!data.experts.length) return html`<p class="empty">No experts in the admin dashboard yet.</p>`;
-  return html`${removing && html`<${Ask} title=${`Block ${removing.name}?`} text="They are signed out at once and cannot sign in. Their profile in the admin dashboard stays, and you can unblock them later."
-      no="Don't block" yes="Block" onYes=${() => setAccess(removing, false)} onNo=${() => setRemoving(null)} />`}
-  <p class="muted">Names, emails, services and Cal.com links come from the admin dashboard. To add or change an expert, do it there.</p>
-  <div class="scroll"><table class="t"><thead><tr><th scope="col">Expert</th><th scope="col">Teaches</th><th scope="col">Meeting app</th><th scope="col" class="num">Today</th><th scope="col" class="num">To mark</th><th scope="col" class="num">No link</th><th scope="col" class="gapl">Dashboard</th></tr></thead>
-  <tbody>${data.experts.map((e) => { const tl = teachLabel(e.teaches); return html`<tr>
-    <td><b>${e.name}</b><span class="hint">${e.designation}${e.active ? '' : ' · not active'}</span><span class="hint">${e.email || 'No email in admin'}</span></td>
-    <td class="nw">${tl}</td>
-    <td class="nw">${e.app || html`<span class="muted" title="No Zoom or Google Meet links in their sessions yet">—</span>`}${e.calUrl && html`<span class="hint link" title=${e.calUrl}>${e.calUrl.replace(/^https?:\/\//, '')}</span>`}
-      ${e.connected.map((c) => html`<span class=${`hint${c.broken ? ' nolink' : ''}`}>${APPS[c.app]} ${c.broken ? 'stopped working' : 'connected'}</span>`)}
-      ${!e.connected.length && (data.connectReady?.zoom || data.connectReady?.meet) && html`<span class="hint">Not connected</span>`}</td>
-    <td class="num">${e.counts.today}</td><td class="num">${e.counts.toMark}</td><td class="num">${e.counts.noLink ? html`<span class="nolink">${e.counts.noLink}</span>` : 0}</td>
-    <td class="gapl">${e.blocked
-      ? html`<div class="row nowrap"><span class="chip red">Blocked</span><button class="btn2" disabled=${busy === e.id} onClick=${() => setAccess(e, true)}>Unblock</button></div>`
-      : e.access ? html`<div class="row nowrap"><span class="chip green">Can sign in</span><button class="btn2 danger" disabled=${busy === e.id} onClick=${() => setRemoving(e)}>Block</button></div>`
-        : html`<span class="muted">${e.email ? 'Not active in admin' : 'Add an email in admin first'}</span>`}</td>
-  </tr>`; })}</tbody></table></div>`;
+  const dash = html`<span class="muted">—</span>`;
+  // The meeting app they use, and whether their own Zoom or Google account is connected.
+  const meeting = (e) => {
+    const c = e.connected[0];
+    if (c) return html`${APPS[c.app]}<span class=${`hint${c.broken ? ' nolink' : ''}`}>${c.broken ? 'Stopped working' : 'Connected'}</span>`;
+    return e.app || dash;
+  };
+  const signIn = (e) => (e.blocked
+    ? html`<div class="row nowrap"><span class="chip red">Blocked</span><button class="linkbtn" disabled=${busy === e.id} onClick=${() => setAccess(e, true)}>Unblock</button></div>`
+    : e.access ? html`<div class="row nowrap"><span class="chip green">Active</span><button class="linkbtn danger" disabled=${busy === e.id} onClick=${() => setBlocking(e)}>Block</button></div>`
+      : html`<span class="muted">${e.email ? 'Not active in admin' : 'No email in admin'}</span>`);
+  return html`${blocking && html`<${Ask} title=${`Block ${blocking.name}?`} text="They are signed out at once and cannot sign in until you unblock them."
+      no="Don't block" yes="Block" onYes=${() => setAccess(blocking, false)} onNo=${() => setBlocking(null)} />`}
+  <div class="scroll"><table class="t ox"><thead><tr><th scope="col">Expert</th><th scope="col">Teaches</th><th scope="col">Cal.com</th><th scope="col">Meeting</th>
+    <th scope="col" class="num">Sessions today</th><th scope="col">Sign-in</th></tr></thead>
+  <tbody>${data.experts.map((e) => html`<tr>
+    <td><b>${e.name}</b><span class="hint">${e.designation}${e.active ? '' : ' · not active'}</span></td>
+    <td class="nw">${teachLabel(e.teaches)}</td>
+    <td>${e.calUrl ? html`<${CalKey} e=${e} reload=${reload} />` : dash}</td>
+    <td class="nw">${meeting(e)}</td>
+    <td class="num">${e.counts.today || dash}</td>
+    <td>${signIn(e)}</td>
+  </tr>`)}</tbody></table></div>`;
 }
+
 
 // What experts changed in the app's sessions. Each needs the client told (and maybe Cal.com updated), then Mark done.
 const ACTION = { change: 'Moved or changed', cancel: 'Cancelled', add: 'Added' };

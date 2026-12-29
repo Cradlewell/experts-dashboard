@@ -1,10 +1,13 @@
 // The dashboard's API: /api/...  Every answer is JSON. Calls that change something must be POST with a JSON body;
 // the sign-in cookie is SameSite=Strict, so other websites cannot make them.
-import { sendCode, checkCode, sessionCookie, clearCookie, signedIn, isSecure, cleanEmail, validEmail } from './auth.mjs';
-import { expertView, expertAvailability, ownerAvailability, markAttendance, askFollowup, changeSession, cancelSession, addSession, ownerExperts, setAccess, followups, followupDone, changes, changeHandled } from './data.mjs';
+import { login, sendReset, resetPassword, changePassword, usesDefault, sessionCookie, clearCookie, signedIn, isSecure, cleanEmail, validEmail } from './auth.mjs';
+import { expertView, markAttendance, askFollowup, changeSession, cancelSession, addSession, ownerExperts, setAccess, followups, followupDone, changes, changeHandled } from './data.mjs';
 import { connectStart, connectFinish, disconnect, oauthReady } from './connect.mjs';
 import { timesOf, saveTimes, addLeave, removeLeave } from './times.mjs';
-import { nav } from '../lib/perms.mjs';
+import { setCalKey, removeCalKey } from './calsched.mjs';
+import { allExperts } from './experts.mjs';
+import { joinInfo, join } from './join.mjs';
+import { nav } from '../lib/tabs.mjs';
 
 const MAX_BODY = 16 * 1024;
 
@@ -40,20 +43,35 @@ function tooMany(req, what, max) {
 export async function handleApi(req, res, url) {
   const path = url.pathname, method = req.method;
   try {
-    // --- signing in ---
-    if (path === '/api/auth/code' && method === 'POST') {
-      if (tooMany(req, 'code', 20)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
-      const email = cleanEmail((await readJson(req)).email);
-      if (!validEmail(email)) return send(res, 400, { error: 'Type your full email address.' });
-      try { await sendCode(email); } catch (e) { console.error('Sign-in code not sent:', e.message); return send(res, 503, { error: 'We could not send the email right now. Please try again later.' }); }
-      return send(res, 200, { ok: true });
-    }
-    if (path === '/api/auth/verify' && method === 'POST') {
-      if (tooMany(req, 'verify', 40)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
+    // --- a family's Join link (no sign-in: the link itself, and the email booked for the session) ---
+    if (path === '/api/join/info' && method === 'GET') return send(res, 200, await joinInfo(url.searchParams.get('t') ?? ''));
+    if (path === '/api/join' && method === 'POST') {
+      if (tooMany(req, 'join', 30)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
       const b = await readJson(req);
-      const r = await checkCode(cleanEmail(b.email), String(b.code ?? '').trim());
+      return send(res, 200, await join(String(b.t ?? ''), String(b.email ?? '')));
+    }
+    // --- signing in ---
+    if (path === '/api/auth/login' && method === 'POST') {
+      if (tooMany(req, 'login', 100)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
+      const b = await readJson(req);
+      const email = cleanEmail(b.email);
+      if (!validEmail(email)) return send(res, 400, { error: 'Type your full email address.' });
+      const r = await login(email, b.password);
       if (r.error) return send(res, 400, { error: r.error });
       return send(res, 200, { ok: true, role: r.who.role }, { 'Set-Cookie': sessionCookie(r.who, isSecure(req)) });
+    }
+    if (path === '/api/auth/forgot' && method === 'POST') {
+      if (tooMany(req, 'forgot', 10)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
+      const email = cleanEmail((await readJson(req)).email);
+      if (!validEmail(email)) return send(res, 400, { error: 'Type your full email address.' });
+      try { await sendReset(email); } catch (e) { console.error('Reset link not sent:', e.message); return send(res, 503, { error: 'We could not send the email right now. Please try again later.' }); }
+      return send(res, 200, { ok: true });
+    }
+    if (path === '/api/auth/reset' && method === 'POST') {
+      if (tooMany(req, 'reset', 20)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
+      const b = await readJson(req);
+      const r = await resetPassword(b.token, b.password);
+      return r.error ? send(res, 400, { error: r.error }) : send(res, 200, { ok: true });
     }
     if (path === '/api/auth/logout' && method === 'POST') return send(res, 200, { ok: true }, { 'Set-Cookie': clearCookie(isSecure(req)) });
 
@@ -69,23 +87,34 @@ export async function handleApi(req, res, url) {
     if (!me) return send(res, 401, { error: 'Please sign in.' });
 
     if (path === '/api/me' && method === 'GET') {
+      const defaultPassword = await usesDefault(me);
       return send(res, 200, me.role === 'owner'
-        ? { role: 'owner', email: me.email, name: me.name }
-        : { role: 'expert', email: me.email, name: me.name, nav: nav() });
+        ? { role: 'owner', email: me.email, name: me.name, designation: 'Cradlewell team', defaultPassword }
+        : { role: 'expert', email: me.email, name: me.name, designation: me.expert.designation, nav: nav(), defaultPassword,
+          // My Profile (read only: the Cradlewell team keeps these in the admin dashboard)
+          profile: { meeting: me.expert.app, calUrl: me.expert.calUrl, teaches: me.expert.teaches } });
+    }
+    if (path === '/api/me/password' && method === 'POST') {
+      if (tooMany(req, 'password', 20)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
+      const b = await readJson(req);
+      const r = await changePassword(me, b.current, b.next);
+      if (r.error) return send(res, 400, { error: r.error });
+      // This browser stays signed in with the new password; the others are signed out.
+      const who = { role: me.role, id: me.id, email: me.email, ver: me.expert?.tokenVer ?? 0, pv: r.pv };
+      return send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(who, isSecure(req)) });
     }
 
     // --- an expert's own dashboard ---
     if (path.startsWith('/api/expert')) {
       if (me.role !== 'expert') return send(res, 403, { error: 'Only for experts.' });
       if (path === '/api/expert' && method === 'GET') return send(res, 200, await expertView(me));
-      if (path === '/api/expert/availability' && method === 'GET') return send(res, 200, await expertAvailability(me, url.searchParams.get('days')));
       if (path === '/api/expert/attendance' && method === 'POST') { const b = await readJson(req); await markAttendance(me, b.sessionId, b.status); return send(res, 200, { ok: true }); }
       if (path === '/api/expert/followup' && method === 'POST') { const b = await readJson(req); await askFollowup(me, b.sessionId, b.action, b.note); return send(res, 200, { ok: true }); }
       if (path === '/api/expert/session/change' && method === 'POST') return send(res, 200, { ok: true, ...(await changeSession(me, await readJson(req))) });
       if (path === '/api/expert/session/cancel' && method === 'POST') return send(res, 200, { ok: true, ...(await cancelSession(me, await readJson(req))) });
       if (path === '/api/expert/session/add' && method === 'POST') return send(res, 200, { ok: true, ...(await addSession(me, await readJson(req))) });
       if (start && method === 'GET') return redirect(res, await connectStart(me, start[1], req, isSecure(req)));
-      if (path === '/api/expert/times' && method === 'GET') return send(res, 200, await timesOf(me, url.searchParams.get('month') ?? '', url.searchParams.get('fresh') === '1'));
+      if (path === '/api/expert/times' && method === 'GET') return send(res, 200, await timesOf(me, url.searchParams.get('fresh') === '1'));
       if (path === '/api/expert/times' && method === 'POST') return send(res, 200, { ok: true, ...(await saveTimes(me, await readJson(req))) });
       if (path === '/api/expert/leave' && method === 'POST') { await addLeave(me, await readJson(req)); return send(res, 200, { ok: true }); }
       if (path === '/api/expert/leave/remove' && method === 'POST') { const b = await readJson(req); await removeLeave(me, b.id); return send(res, 200, { ok: true }); }
@@ -96,10 +125,15 @@ export async function handleApi(req, res, url) {
     if (path.startsWith('/api/owner')) {
       if (me.role !== 'owner') return send(res, 403, { error: 'Only for the owner.' });
       if (path === '/api/owner/experts' && method === 'GET') return send(res, 200, { experts: await ownerExperts(), connectReady: oauthReady() });
+      if (path === '/api/owner/calkey' && method === 'POST') { // each expert's Cal.com API key: only the owner adds or removes it
+        const b = await readJson(req), e = (await allExperts()).find((x) => x.id === String(b.proId ?? ''));
+        if (!e) throw Object.assign(new Error('Expert not found.'), { status: 404, expose: true });
+        if (b.remove) await removeCalKey(e.id); else await setCalKey(e, b.key);
+        return send(res, 200, { ok: true });
+      }
       if (path === '/api/owner/access' && method === 'POST') { const b = await readJson(req); await setAccess(me, String(b.proId ?? ''), !!b.enabled); return send(res, 200, { ok: true }); }
       if (path === '/api/owner/followups' && method === 'GET') return send(res, 200, { followups: await followups() });
       if (path === '/api/owner/followups/done' && method === 'POST') { const b = await readJson(req); await followupDone(me, b.id); return send(res, 200, { ok: true }); }
-      if (path === '/api/owner/availability' && method === 'GET') return send(res, 200, await ownerAvailability());
       if (path === '/api/owner/changes' && method === 'GET') return send(res, 200, { changes: await changes() });
       if (path === '/api/owner/changes/done' && method === 'POST') { const b = await readJson(req); await changeHandled(me, b.id); return send(res, 200, { ok: true }); }
     }

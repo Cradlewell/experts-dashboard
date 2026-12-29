@@ -5,7 +5,7 @@
 // services are managed in the Cradlewell admin dashboard, never here.
 // Everything else this dashboard keeps is in its own tables, all named xd_...: experts the owner blocked, attendance,
 // follow-ups for the care team, the sessions experts changed, meetings checked on Zoom or Google Meet, each expert's
-// connected Zoom or Google account, and sign-in codes.
+// connected Zoom or Google account, and passwords (hashed) with Forgot password links.
 import mysql from 'mysql2/promise';
 import { env } from './env.mjs';
 
@@ -22,11 +22,10 @@ export const config = () => ({
 
 const SCHEMA = [
   // Every active expert may sign in; a row here with enabled 0 means the owner blocked them. token_ver goes up when
-  // they are blocked, so earlier sign-ins stop working. perms: no longer used, kept so existing databases need no change.
+  // they are blocked, so earlier sign-ins stop working.
   `CREATE TABLE IF NOT EXISTS xd_access (
     pro_id VARCHAR(20) PRIMARY KEY,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
-    perms JSON NOT NULL,
     token_ver INT NOT NULL DEFAULT 0,
     updated_by VARCHAR(120) NOT NULL DEFAULT '',
     updated_at BIGINT NOT NULL COMMENT 'milliseconds since 1970'
@@ -77,15 +76,47 @@ const SCHEMA = [
     handled_at BIGINT NULL,
     INDEX (status), INDEX (pro_id)
   )`,
-  // Sign-in codes sent by email: only a keyed hash of the code is kept.
-  `CREATE TABLE IF NOT EXISTS xd_codes (
-    email VARCHAR(120) PRIMARY KEY,
-    code_hash VARCHAR(64) NOT NULL,
-    tries INT NOT NULL DEFAULT 0,
-    sent_at BIGINT NOT NULL,
+  // "My times" weekly hours as the expert typed them ({0: [{start, end}], ...}) and the session length (step, minutes)
+  // they become start times with. The start times themselves are saved in the app (professionals.day_slots).
+  `CREATE TABLE IF NOT EXISTS xd_hours (
+    pro_id VARCHAR(20) PRIMARY KEY,
+    hours JSON NOT NULL,
+    step INT NOT NULL,
+    updated_at BIGINT NOT NULL
+  )`,
+  // Each Cal.com expert's own Cal.com API key (added by the owner on the owner's Experts page), sealed with XD_SECRET
+  // (lib/seal.mjs), to show and change their weekly hours in Cal.com. username: the Cal.com account it is for.
+  `CREATE TABLE IF NOT EXISTS xd_calkeys (
+    pro_id VARCHAR(20) PRIMARY KEY,
+    key_enc TEXT NOT NULL,
+    username VARCHAR(120) NOT NULL,
+    added_at BIGINT NOT NULL
+  )`,
+  // Passwords people chose (server/auth.mjs): a salted scrypt hash only. who: expert:<pro_id> or owner:<email>.
+  // No row: the default password still works for them.
+  `CREATE TABLE IF NOT EXISTS xd_passwords (
+    who VARCHAR(140) PRIMARY KEY,
+    hash VARCHAR(200) NOT NULL,
+    changed_at BIGINT NOT NULL
+  )`,
+  // "Forgot password" links sent by email: only a keyed hash of the link's token is kept. Each works once, for an hour.
+  // Join-click attendance (server/join.mjs): a family opened their session's Join link with the email booked for it.
+  `CREATE TABLE IF NOT EXISTS xd_joins (
+    session_id VARCHAR(40) PRIMARY KEY,
+    email VARCHAR(190) NOT NULL,
+    first_at BIGINT NOT NULL,
+    last_at BIGINT NOT NULL,
+    clicks INT NOT NULL DEFAULT 1
+  )`,
+  `CREATE TABLE IF NOT EXISTS xd_resets (
+    token_hash VARCHAR(64) PRIMARY KEY,
+    who VARCHAR(140) NOT NULL,
+    email VARCHAR(120) NOT NULL,
+    created_at BIGINT NOT NULL,
     expires_at BIGINT NOT NULL,
-    window_start BIGINT NOT NULL COMMENT 'start of the hour in which codes were counted',
-    window_count INT NOT NULL DEFAULT 1
+    used_at BIGINT NOT NULL DEFAULT 0,
+    INDEX (email, created_at),
+    INDEX (who)
   )`,
 ];
 
@@ -155,6 +186,9 @@ export function db() {
 // came from Zoom and Google Meet, without its grant): the rest of the dashboard works without it.
 export async function connect() {
   for (const sql of SCHEMA) await db().query(sql);
+  // The per-tab permissions are gone: drop their old column from databases made before.
+  const [[perms]] = await db().query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'xd_access' AND column_name = 'perms'`);
+  if (Number(perms.n)) await db().query('ALTER TABLE xd_access DROP COLUMN perms');
   const ok = { meetings: true, connections: true };
   try { await db().query(MEETINGS); }
   catch (e) { ok.meetings = false; console.log(`Auto attendance off: cannot make the xd_meetings table (${e.code ?? e.message}). See the README, "Database user".`); }

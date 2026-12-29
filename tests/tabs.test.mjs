@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nav } from '../lib/perms.mjs';
+import { nav } from '../lib/tabs.mjs';
 
 test('every expert sees every tab, whatever they teach', () => {
   const n = nav();

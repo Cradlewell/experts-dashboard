@@ -5,10 +5,10 @@ import { randomInt } from 'node:crypto';
 import { db } from './db.mjs';
 import { nowIST, addDays, hasEnded, toMin, canChange, CHANGE_BEFORE } from '../lib/time.mjs';
 import { buildItems, groupClasses, split, clientRows, meetingLink, usedApp } from '../lib/sessions.mjs';
-import { nav } from '../lib/perms.mjs';
+import { nav } from '../lib/tabs.mjs';
 import { allExperts } from './experts.mjs';
-import { availability } from './cal.mjs';
 import { connectionsOf, connectionsByPro } from './connect.mjs';
+import { calKeysByPro } from './calsched.mjs';
 import { appForServices } from '../lib/links.mjs';
 
 const PAST_DAYS = 60, NEXT_DAYS = 60;
@@ -25,7 +25,8 @@ async function sessionsOf(proId, now) {
   const ids = rows.map((r) => r.id);
   const [att] = ids.length ? await db().query('SELECT session_id, status, marked_by FROM xd_attendance WHERE session_id IN (?)', [ids]) : [[]];
   const [fu] = ids.length ? await db().query('SELECT session_id, action, status FROM xd_followups WHERE session_id IN (?)', [ids]) : [[]];
-  // attBy: 'zoom' or 'meet' when the mark was filled in from the meeting (server/autoatt.mjs), not by a person.
+  // attBy: 'zoom' or 'meet' when the mark was filled in from the meeting (server/autoatt.mjs), 'join' from the family's
+  // click on their Join link with the email booked (server/join.mjs); not by a person.
   const autoBy = new Map(att.filter((a) => a.marked_by.startsWith('auto:')).map((a) => [a.session_id, a.marked_by.slice(5)]));
   return buildItems(rows, now,
     new Map(att.map((a) => [a.session_id, a.status])),
@@ -78,28 +79,6 @@ export async function expertView(me, now = nowIST()) {
 const parse = (d) => (typeof d === 'string' ? JSON.parse(d) : d ?? {});
 const COLS = 'id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data';
 
-// --- availability, from Cal.com ---------------------------------------------------------------------------
-export const AVAIL_DAYS = [7, 14, 30];
-
-// The expert's free times on Cal.com from today for `days` days, and what is already booked in the app those days.
-export async function expertAvailability(me, days, now = nowIST()) {
-  const n = AVAIL_DAYS.includes(Number(days)) ? Number(days) : 14;
-  const last = addDays(now.date, n - 1);
-  const [free, items] = await Promise.all([availability(me.expert.calUrl, now.date, n), sessionsOf(me.id, now)]);
-  const inRange = items.filter((x) => x.date >= now.date && x.date <= last);
-  const booked = [...groupClasses(inRange).map((c) => ({ date: c.date, start: c.start, end: c.end, title: c.title, who: `${c.people.length} booked` })),
-    ...inRange.filter((x) => x.kind === 'one').map((x) => ({ date: x.date, start: x.start, end: x.end, title: x.title, who: x.client }))]
-    .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
-  return { now, days: n, ...free, booked };
-}
-
-// Every active expert's free times on Cal.com for the next 7 days, for the owner.
-export async function ownerAvailability(now = nowIST()) {
-  const experts = (await allExperts()).filter((e) => e.active);
-  const free = await Promise.all(experts.map((e) => availability(e.calUrl, now.date, 7)));
-  return { now, experts: experts.map((e, i) => ({ id: e.id, name: e.name, designation: e.designation, ...free[i] })) };
-}
-
 // One of the expert's own sessions (not cancelled), or an error.
 async function ownSession(me, sessionId, q = db()) {
   const [[s]] = await q.query(`SELECT ${COLS} FROM sessions WHERE id = ? AND pro_id = ? AND status <> 'cancelled'`, [String(sessionId ?? ''), me.id]);
@@ -115,7 +94,7 @@ export async function markAttendance(me, sessionId, status, now = nowIST()) {
   const s = await ownSession(me, sessionId);
   if (!(s.status === 'completed' || hasEnded(s.date, s.end, now))) throw fail(400, 'You can mark attendance once the session has ended.');
   const [[cur]] = await db().query('SELECT status, marked_by FROM xd_attendance WHERE session_id = ?', [s.id]);
-  if (cur?.marked_by.startsWith('auto:')) throw fail(403, `This was marked from ${cur.marked_by === 'auto:zoom' ? 'Zoom' : 'Google Meet'}, so it cannot be changed.`);
+  if (cur?.marked_by.startsWith('auto:')) throw fail(403, cur.marked_by === 'auto:join' ? 'They joined with the email booked for this session, so it cannot be changed.' : `This was marked from ${cur.marked_by === 'auto:zoom' ? 'Zoom' : 'Google Meet'}, so it cannot be changed.`);
   if (cur?.status === status) return;
   const [[fu]] = await db().query('SELECT status FROM xd_followups WHERE session_id = ?', [s.id]);
   if (cur && fu && status === 'present') throw fail(400, 'A make-up or extension was already asked for this absence, so it stays absent.');
@@ -249,7 +228,7 @@ export async function addSession(me, { sessionId, date, start, end, meetUrl }) {
 
 // --- the owner's pages ------------------------------------------------------------------------------------
 export async function ownerExperts(now = nowIST()) {
-  const [experts, conns] = await Promise.all([allExperts(), connectionsByPro()]);
+  const [experts, conns, calKeys] = await Promise.all([allExperts(), connectionsByPro(), calKeysByPro()]);
   const ids = experts.map((e) => e.id);
   const counts = new Map(), urls = new Map();
   if (ids.length) {
@@ -269,8 +248,9 @@ export async function ownerExperts(now = nowIST()) {
     }
   }
   // app: from the expert's own session links (the admin dashboard's setting is Google Meet for everyone).
-  // connected: the Zoom or Google accounts they connected themselves ([{app, broken}]).
-  return experts.map((e) => ({ ...e, app: usedApp(urls.get(e.id) ?? []), connected: conns.get(e.id) ?? [], counts: counts.get(e.id) ?? { today: 0, upcoming: 0, toMark: 0, noLink: 0 } }));
+  // connected: the Zoom or Google accounts they connected themselves ([{app, broken}]). calKey: the Cal.com API key the
+  // owner added for them ({username, addedAt}, never the key itself), or null.
+  return experts.map((e) => ({ ...e, app: usedApp(urls.get(e.id) ?? []), connected: conns.get(e.id) ?? [], calKey: calKeys.get(e.id) ?? null, counts: counts.get(e.id) ?? { today: 0, upcoming: 0, toMark: 0, noLink: 0 } }));
 }
 
 // Every expert can sign in. The owner can block one (someone who left, say) and unblock them again.
@@ -279,7 +259,7 @@ export async function setAccess(owner, proId, enabled) {
   if (!e) throw fail(404, 'Expert not found.');
   // Blocking: token_ver goes up, so every earlier sign-in of this expert stops working now.
   await db().query(
-    `INSERT INTO xd_access (pro_id, enabled, perms, token_ver, updated_by, updated_at) VALUES (?,?,'{}',?,?,?)
+    `INSERT INTO xd_access (pro_id, enabled, token_ver, updated_by, updated_at) VALUES (?,?,?,?,?)
      ON DUPLICATE KEY UPDATE token_ver = IF(VALUES(enabled) = 0, token_ver + 1, token_ver), enabled = VALUES(enabled),
        updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`,
     [proId, enabled ? 1 : 0, enabled ? 0 : 1, owner.email, Date.now()]);

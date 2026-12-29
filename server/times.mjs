@@ -1,12 +1,17 @@
-// "My times": an expert on the Cradlewell calendar (no Cal.com link) sets the days and times families can book them
-// (each day its own start times, like Cal.com), and their leave. Saved where the Cradlewell app keeps them
+// "My times": an expert on the Cradlewell calendar (no Cal.com link) sets their weekly hours, like Cal.com's
+// availability page (each day on or off, with one or more ranges), and days off (date overrides, kept as leave).
+// The app books from start times: the ranges become start times every `step` minutes (lib/hours.mjs), and the ranges
+// themselves are kept in xd_hours so the page shows them as typed. Saved where the Cradlewell app keeps them
 // (professionals.day_slots, with work_days and slots; the leaves table); then the app is told to load again.
 // Booked sessions come first: a change that would leave one without its time (a day turned off, a time removed, leave)
 // is refused with the list of those sessions, to move first (Change), then save again.
-// An expert with a Cal.com link sets all this in Cal.com: the page shows their free times from Cal.com (read only).
+// An expert with a Cal.com link sets all this in Cal.com: the page shows the weekly hours their Cal.com free times
+// show (read only).
 import { db } from './db.mjs';
 import { nowIST, addDays, canChange } from '../lib/time.mjs';
 import { cleanWeek, weekOf, lostSessions } from '../lib/links.mjs';
+import { cleanHours, cleanWeekHours, cleanOverrides, guessStep, weekHours, slotsFromHours, hoursFromFree, lostByHours } from '../lib/hours.mjs';
+import { calHours, saveCalHours } from './calsched.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status, expose: true });
 const list = (v) => { if (Array.isArray(v)) return v; try { const x = JSON.parse(v ?? '[]'); return Array.isArray(x) ? x : []; } catch { return []; } };
@@ -77,21 +82,24 @@ async function calOpen(calUrl, from, to, fresh = false) {
   }
 }
 
-const AHEAD = 365; // My times shows today and the next year, a month at a time
-const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
-const monthEnd = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10); };
+const AHEAD = 365; // booked sessions are looked at a year ahead
+const CAL_DAYS = 28; // Cal.com: the weekly hours are read from the next four weeks of free times
 
-// On Cal.com: one month's free times (month 'YYYY-MM'; the current one when not given).
-export async function timesOf(me, month = '', fresh = false, now = nowIST()) {
+export async function timesOf(me, fresh = false, now = nowIST()) {
   const last = addDays(now.date, AHEAD);
   if (onCal(me)) {
-    const m = MONTH.test(month) && month >= now.date.slice(0, 7) && month <= last.slice(0, 7) ? month : now.date.slice(0, 7);
-    const from = m === now.date.slice(0, 7) ? now.date : `${m}-01`, to = monthEnd(m) < last ? monthEnd(m) : last;
-    return { calendar: 'cal', today: now.date, last, month: m, ...(await calOpen(me.expert.calUrl, from, to, fresh)) };
+    // With the Cal.com API key the owner added for them: their Cal.com schedule, to change here. Without: the hours
+    // their free times show, read only.
+    let sched = null;
+    try { sched = await calHours(me); } catch (e) { console.error(`Cal.com schedule (${me.id}):`, e.message); }
+    if (sched?.editable) return { calendar: 'cal', today: now.date, ...sched };
+    const c = await calOpen(me.expert.calUrl, now.date, addDays(now.date, CAL_DAYS - 1), fresh);
+    return { calendar: 'cal', today: now.date, editable: false, ...(c.error ? { error: c.error } : hoursFromFree(c.open)) };
   }
   const [leaves] = await db().query('SELECT id, from_date, to_date, reason FROM leaves WHERE pro_id = ? AND to_date >= ? ORDER BY from_date', [me.id, now.date]);
+  const week = await savedWeek(me);
   return {
-    calendar: 'own', today: now.date, now: now.time, last, week: await savedWeek(me),
+    calendar: 'own', today: now.date, now: now.time, last, week, ...(await savedHours(me, week)),
     booked: await comingUp(me, now, ' AND s.date <= ?', [last]),
     leaves: leaves.map((l) => ({ id: l.id, from: l.from_date, to: l.to_date, reason: l.reason })),
   };
@@ -103,11 +111,38 @@ async function savedWeek(me) {
   return weekOf(list(p?.work_days), list(p?.slots), obj(p?.day_slots));
 }
 
-// The week: each day its own start times (none: the day is off).
+// The ranges as the expert typed them, when they still give the start times the app has (times changed in the admin
+// dashboard since: the ranges are worked out from those times instead).
+async function savedHours(me, week) {
+  const [[h]] = await db().query('SELECT hours, step FROM xd_hours WHERE pro_id = ?', [me.id]);
+  const raw = h && obj(h.hours); // MySQL keeps JSON keys in its own order: put each range back as {start, end}
+  const hours = raw && Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [d, (raw[d] ?? []).map((r) => ({ start: r.start, end: r.end }))]));
+  if (hours && [0, 1, 2, 3, 4, 5, 6].every((d) => JSON.stringify(slotsFromHours(hours[d] ?? [], h.step)) === JSON.stringify(week[d] ?? []))) return { hours, step: h.step };
+  const step = guessStep(week);
+  return { hours: weekHours(week, step), step };
+}
+
+// The week: weekly hours ({hours, step}) or, as before, each day's start times ({week}; none: the day is off).
 export async function saveTimes(me, body, now = nowIST()) {
+  if (onCal(me)) { // weekly hours and date overrides, saved to their Cal.com schedule
+    const h = cleanWeekHours(body?.hours);
+    if (h.error) throw fail(400, h.error);
+    const o = cleanOverrides(body?.overrides);
+    if (o.error) throw fail(400, o.error);
+    const length = body?.length == null ? null : Number(body.length);
+    if (length !== null && !(Number.isInteger(length) && length >= 5 && length <= 480)) throw fail(400, 'Choose a session length between 5 minutes and 8 hours.');
+    // Booked sessions come first here too: hours or a day off that would take one's time away are refused.
+    await saveCalHours(me, h.hours, o.overrides, async (current) => {
+      const lost = lostByHours((await comingUp(me, now)).filter((x) => !x.group), current, { ...current, hours: h.hours, overrides: o.overrides });
+      if (lost.length) throw blocked(`${lost.length === 1 ? 'A family has' : `${lost.length} families have`} booked ${lost.length === 1 ? 'a time' : 'times'} you are taking away. Reschedule ${lost.length === 1 ? 'it' : 'them'} first, then try again.`, lost);
+    }, length);
+    return { hours: h.hours };
+  }
   ownCalendar(me);
-  const t = cleanWeek(body);
-  if (t.error) throw fail(400, t.error);
+  const h = body?.hours ? cleanHours(body) : null;
+  if (h?.error) throw fail(400, h.error);
+  const t = cleanWeek(h ? { week: h.week } : body);
+  if (t.error) throw fail(400, h && /at least one day/.test(t.error) ? 'Turn on at least one day, with hours.' : t.error);
   const lost = lostSessions((await comingUp(me, now)).filter((x) => !x.group), await savedWeek(me), t.week);
   if (lost.length) throw blocked(`${lost.length === 1 ? 'A family has' : `${lost.length} families have`} booked ${lost.length === 1 ? 'a time' : 'times'} you are taking away. Reschedule ${lost.length === 1 ? 'it' : 'them'} first, then try again.`, lost);
   try {
@@ -117,6 +152,10 @@ export async function saveTimes(me, body, now = nowIST()) {
     if (e.code === 'ER_BAD_FIELD_ERROR') throw fail(503, 'The Cradlewell app needs updating before times can differ by day. Ask the Cradlewell team.');
     throw e;
   }
+  if (h) {
+    await db().query(`INSERT INTO xd_hours (pro_id, hours, step, updated_at) VALUES (?,?,?,?)
+      ON DUPLICATE KEY UPDATE hours = VALUES(hours), step = VALUES(step), updated_at = VALUES(updated_at)`, [me.id, JSON.stringify(h.hours), h.step, Date.now()]);
+  } else await db().query('DELETE FROM xd_hours WHERE pro_id = ?', [me.id]);
   await bump();
   return { week: t.week };
 }
