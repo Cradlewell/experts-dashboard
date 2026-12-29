@@ -4,7 +4,7 @@
 // one of them: sessions, when an expert changes, cancels or adds one of their own sessions. Experts, clients and
 // services are managed in the Cradlewell admin dashboard, never here.
 // Everything else this dashboard keeps is in its own tables, all named xd_...: experts the owner blocked, attendance,
-// follow-ups for the care team, the sessions experts changed, meetings checked on Zoom or Google Meet, each expert's
+// the sessions experts changed, meetings checked on Zoom or Google Meet, each expert's
 // connected Zoom or Google account, and passwords (hashed) with Forgot password links.
 import mysql from 'mysql2/promise';
 import { env } from './env.mjs';
@@ -39,22 +39,6 @@ const SCHEMA = [
     marked_by VARCHAR(120) NOT NULL,
     marked_at BIGINT NOT NULL,
     INDEX (pro_id)
-  )`,
-  // An expert asks the care team for a make-up class or a longer package for someone who missed a session.
-  // The care team does it in the admin dashboard, then marks it done here.
-  `CREATE TABLE IF NOT EXISTS xd_followups (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    session_id VARCHAR(40) NOT NULL UNIQUE,
-    pro_id VARCHAR(20) NOT NULL,
-    customer_id VARCHAR(20) NOT NULL,
-    action VARCHAR(10) NOT NULL COMMENT 'makeup or extend',
-    note VARCHAR(300) NOT NULL DEFAULT '',
-    status VARCHAR(10) NOT NULL DEFAULT 'open' COMMENT 'open or done',
-    created_by VARCHAR(120) NOT NULL,
-    created_at BIGINT NOT NULL,
-    done_by VARCHAR(120) NULL,
-    done_at BIGINT NULL,
-    INDEX (status), INDEX (pro_id)
   )`,
   // Sessions an expert changed, cancelled or added (in the app's sessions table), so the owner can tell the client and
   // update Cal.com, then mark it done. One row per change; a whole group class is one row with all its session IDs.
@@ -100,10 +84,10 @@ const SCHEMA = [
     changed_at BIGINT NOT NULL
   )`,
   // "Forgot password" links sent by email: only a keyed hash of the link's token is kept. Each works once, for an hour.
-  // Join-click attendance (server/join.mjs): a family opened their session's Join link with the email booked for it.
+  // Join-click attendance (server/join.mjs): a family tapped their session's Join link (email: theirs on file, if any).
   `CREATE TABLE IF NOT EXISTS xd_joins (
     session_id VARCHAR(40) PRIMARY KEY,
-    email VARCHAR(190) NOT NULL,
+    email VARCHAR(190) NULL,
     first_at BIGINT NOT NULL,
     last_at BIGINT NOT NULL,
     clicks INT NOT NULL DEFAULT 1
@@ -189,6 +173,9 @@ export async function connect() {
   // The per-tab permissions are gone: drop their old column from databases made before.
   const [[perms]] = await db().query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'xd_access' AND column_name = 'perms'`);
   if (Number(perms.n)) await db().query('ALTER TABLE xd_access DROP COLUMN perms');
+  // Join links no longer ask for the email, so a family with none on file is kept too.
+  const [[je]] = await db().query(`SELECT IS_NULLABLE AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'xd_joins' AND column_name = 'email'`);
+  if (je?.n === 'NO') await db().query('ALTER TABLE xd_joins MODIFY email VARCHAR(190) NULL');
   const ok = { meetings: true, connections: true };
   try { await db().query(MEETINGS); }
   catch (e) { ok.meetings = false; console.log(`Auto attendance off: cannot make the xd_meetings table (${e.code ?? e.message}). See the README, "Database user".`); }

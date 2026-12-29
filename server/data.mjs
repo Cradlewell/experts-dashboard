@@ -1,5 +1,5 @@
 // What the dashboard reads and writes. Every expert function takes the signed-in expert and only touches their own
-// sessions. Every expert can do everything on their own dashboard: mark attendance, ask for make-ups, and change,
+// sessions. Every expert can do everything on their own dashboard: mark attendance, and change,
 // cancel or add their own sessions (written to the app's sessions table, and noted in xd_changes for the owner).
 import { randomInt } from 'node:crypto';
 import { db } from './db.mjs';
@@ -24,13 +24,10 @@ async function sessionsOf(proId, now) {
     [proId, addDays(now.date, -PAST_DAYS), addDays(now.date, NEXT_DAYS)]);
   const ids = rows.map((r) => r.id);
   const [att] = ids.length ? await db().query('SELECT session_id, status, marked_by FROM xd_attendance WHERE session_id IN (?)', [ids]) : [[]];
-  const [fu] = ids.length ? await db().query('SELECT session_id, action, status FROM xd_followups WHERE session_id IN (?)', [ids]) : [[]];
   // attBy: 'zoom' or 'meet' when the mark was filled in from the meeting (server/autoatt.mjs), 'join' from the family's
-  // click on their Join link with the email booked (server/join.mjs); not by a person.
+  // tap on their own Join link in the app (server/join.mjs); not by a person.
   const autoBy = new Map(att.filter((a) => a.marked_by.startsWith('auto:')).map((a) => [a.session_id, a.marked_by.slice(5)]));
-  return buildItems(rows, now,
-    new Map(att.map((a) => [a.session_id, a.status])),
-    new Map(fu.map((f) => [f.session_id, { action: f.action, status: f.status }])))
+  return buildItems(rows, now, new Map(att.map((a) => [a.session_id, a.status])))
     .map((x) => ({ ...x, attBy: autoBy.get(x.id) ?? null }));
 }
 
@@ -66,7 +63,7 @@ export async function expertView(me, now = nowIST()) {
     oneToday: today.filter((x) => x.kind === 'one').length,
     peopleToday: today.length,
     toMark: recent.filter((x) => !x.att).length,
-    absentOpen: recent.filter((x) => x.att === 'absent' && !x.followup).length,
+    absent: recent.filter((x) => x.att === 'absent').length,
     noLink: items.filter((x) => !x.ended && !x.link.ok).length,
     // What is still to come (today's that have not ended, then later): the first 5.
     next: [...groupClasses(items.filter((x) => !x.ended)), ...items.filter((x) => !x.ended && x.kind === 'one')]
@@ -94,26 +91,12 @@ export async function markAttendance(me, sessionId, status, now = nowIST()) {
   const s = await ownSession(me, sessionId);
   if (!(s.status === 'completed' || hasEnded(s.date, s.end, now))) throw fail(400, 'You can mark attendance once the session has ended.');
   const [[cur]] = await db().query('SELECT status, marked_by FROM xd_attendance WHERE session_id = ?', [s.id]);
-  if (cur?.marked_by.startsWith('auto:')) throw fail(403, cur.marked_by === 'auto:join' ? 'They joined with the email booked for this session, so it cannot be changed.' : `This was marked from ${cur.marked_by === 'auto:zoom' ? 'Zoom' : 'Google Meet'}, so it cannot be changed.`);
+  if (cur?.marked_by.startsWith('auto:')) throw fail(403, cur.marked_by === 'auto:join' ? 'They joined from their Join link in the app, so it cannot be changed.' : `This was marked from ${cur.marked_by === 'auto:zoom' ? 'Zoom' : 'Google Meet'}, so it cannot be changed.`);
   if (cur?.status === status) return;
-  const [[fu]] = await db().query('SELECT status FROM xd_followups WHERE session_id = ?', [s.id]);
-  if (cur && fu && status === 'present') throw fail(400, 'A make-up or extension was already asked for this absence, so it stays absent.');
   await db().query(
     `INSERT INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?,?,?,?,?,?)
      ON DUPLICATE KEY UPDATE status = VALUES(status), marked_by = VALUES(marked_by), marked_at = VALUES(marked_at)`,
     [s.id, me.id, s.customer_id, status, me.email, Date.now()]);
-}
-
-// Ask the care team for a make-up class or one more session in the package, for someone marked absent.
-export async function askFollowup(me, sessionId, action, note) {
-  if (!['makeup', 'extend'].includes(action)) throw fail(400, 'Choose make-up or extend.');
-  const s = await ownSession(me, sessionId);
-  const [[att]] = await db().query('SELECT status FROM xd_attendance WHERE session_id = ?', [s.id]);
-  if (att?.status !== 'absent') throw fail(400, 'Mark the person absent first.');
-  const [r] = await db().query(
-    `INSERT IGNORE INTO xd_followups (session_id, pro_id, customer_id, action, note, created_by, created_at) VALUES (?,?,?,?,?,?,?)`,
-    [s.id, me.id, s.customer_id, action, String(note ?? '').trim().slice(0, 300), me.email, Date.now()]);
-  if (!r.affectedRows) throw fail(400, 'The care team was already asked about this session.');
 }
 
 // --- changing, cancelling and adding sessions -------------------------------------------------------------
@@ -278,18 +261,3 @@ export async function changeHandled(owner, id) {
   const [r] = await db().query(`UPDATE xd_changes SET status = 'done', handled_by = ?, handled_at = ? WHERE id = ? AND status = 'open'`, [owner.email, Date.now(), Number(id) || 0]);
   if (!r.affectedRows) throw fail(404, 'Already done.');
 }
-
-export async function followups() {
-  const [rows] = await db().query(
-    `SELECT f.*, p.name AS expert, c.name AS client, s.title, s.date, s.start
-     FROM xd_followups f LEFT JOIN professionals p ON p.id = f.pro_id LEFT JOIN customers c ON c.id = f.customer_id LEFT JOIN sessions s ON s.id = f.session_id
-     WHERE f.status = 'open' OR f.done_at > ? ORDER BY f.status = 'open' DESC, f.created_at DESC LIMIT 300`, [Date.now() - 30 * 864e5]);
-  return rows.map((r) => ({ id: r.id, sessionId: r.session_id, expert: r.expert ?? r.pro_id, client: r.client ?? r.customer_id, customerId: r.customer_id,
-    title: r.title ?? 'Session', date: r.date, start: r.start, action: r.action, note: r.note, status: r.status, createdAt: r.created_at, doneBy: r.done_by, doneAt: r.done_at }));
-}
-
-export async function followupDone(owner, id) {
-  const [r] = await db().query(`UPDATE xd_followups SET status = 'done', done_by = ?, done_at = ? WHERE id = ? AND status = 'open'`, [owner.email, Date.now(), Number(id) || 0]);
-  if (!r.affectedRows) throw fail(404, 'Already done.');
-}
-

@@ -394,7 +394,7 @@ function Overview({ data, go, pages, reload }) {
   const todayTiles = [[o.groupToday, 'Group classes'], [o.oneToday, '1-to-1 sessions'], [o.peopleToday, 'People booked']];
   const todoTiles = [
     [o.toMark, 'Still to mark', 'Last 14 days'],
-    [o.absentOpen, 'Absent, no make-up asked', 'Last 14 days'],
+    [o.absent, 'Absent', 'Last 14 days'],
     [o.noLink, 'No meeting link', 'Upcoming bookings'],
   ];
   const done = pages.find((p) => p.endsWith('.completed'));
@@ -723,7 +723,7 @@ function OneList({ list, today, reload, empty }) {
       ${field('Class', typeOf(s.title))}
       ${field('Session', sessNo(s))}
       ${s.ended
-        ? field('Came?', html`<${Attendance} p=${{ sessionId: s.id, name: s.client, att: s.att, attBy: s.attBy, followup: s.followup }} reload=${reload} simple />`)
+        ? field('Came?', html`<${Attendance} p=${{ sessionId: s.id, name: s.client, att: s.att, attBy: s.attBy }} reload=${reload} simple />`)
         : field('Meeting', html`<div class="row"><${LinkButtons} link=${s.link} ended=${s.ended} /><button class="btn2" ...${lockedChange(s, editing(s.id))} aria-expanded=${editing(s.id)} onClick=${() => flipEdit(s.id)}>${editing(s.id) ? 'Close' : 'Change'}</button></div>`)}
     </div>
     ${editing(s.id) && html`<${SessionEdit} x=${s} sessionId=${s.id} what="session" reload=${reload} onClose=${() => flipEdit(s.id)} />`}</div></div>`)}</div>`;
@@ -818,11 +818,8 @@ function LinkSmall({ link }) {
     ${link?.url && html`<a class="btn2 sm" href=${link.url} target="_blank" rel="noopener noreferrer">Open booking</a>`}</div>`;
 }
 
-// Present / absent for one person. Not simple (Completed): for someone absent, also ask the care team for a make-up
-// class or one more session in the package.
-function Attendance({ p, reload, simple }) {
-  const [asking, setAsking] = useState(null); // 'makeup' | 'extend'
-  const [note, setNote] = useState('');
+// Present / absent for one person.
+function Attendance({ p, reload }) {
   const [busy, setBusy] = useState(false);
   const mark = async (status) => {
     if (p.att === status) return;
@@ -830,31 +827,16 @@ function Attendance({ p, reload, simple }) {
     try { await api('/api/expert/attendance', { sessionId: p.sessionId, status }); toast(`${p.name} marked ${status}`); await reload(); } catch (x) { toast(x.message, true); }
     setBusy(false);
   };
-  const ask = async () => {
-    setBusy(true);
-    try { await api('/api/expert/followup', { sessionId: p.sessionId, action: asking, note }); toast('Sent to the care team'); setAsking(null); setNote(''); await reload(); } catch (x) { toast(x.message, true); }
-    setBusy(false);
-  };
-  const fu = p.followup;
   // Filled in from Zoom or Google Meet, or from their click on the Join link: locked, nobody can change it here.
-  const locked = !!(p.att && p.attBy), lockNote = locked ? (p.attBy === 'join' ? 'They joined with the email booked for this session. It cannot be changed.' : `Marked from ${APPS[p.attBy] ?? p.attBy}. It cannot be changed.`) : '';
+  const locked = !!(p.att && p.attBy), lockNote = locked ? (p.attBy === 'join' ? 'Joined from the app. It cannot be changed.' : `Marked from ${APPS[p.attBy] ?? p.attBy}. It cannot be changed.`) : '';
   return html`<div class="stack">
     <div class="row">
       <div class="seg" role="group" aria-label=${`Attendance for ${p.name}`}>
-        <button class=${p.att === 'present' ? 'in-on' : ''} aria-pressed=${p.att === 'present'} disabled=${busy || !!fu || locked} title=${locked ? lockNote : fu ? 'A make-up or extra session was asked for, so this stays absent' : ''} onClick=${() => mark('present')}>Present</button>
+        <button class=${p.att === 'present' ? 'in-on' : ''} aria-pressed=${p.att === 'present'} disabled=${busy || locked} title=${locked ? lockNote : ''} onClick=${() => mark('present')}>Present</button>
         <button class=${p.att === 'absent' ? 'out-on' : ''} aria-pressed=${p.att === 'absent'} disabled=${busy || locked} title=${locked ? lockNote : ''} onClick=${() => mark('absent')}>Absent</button>
       </div>
       ${!p.att && html`<span class="muted">Not marked</span>`}
-      ${p.att === 'absent' && fu && html`<span class=${`chip ${fu.status === 'done' ? 'green' : 'grey'}`}>${fu.action === 'extend' ? 'Extra session' : 'Make-up'} ${fu.status === 'done' ? 'done by the care team' : 'asked · waiting for the care team'}</span>`}
-      ${!simple && p.att === 'absent' && !fu && !asking && html`
-        <button class="btn2" onClick=${() => setAsking('makeup')}>Ask for a make-up</button>
-        <button class="btn2" onClick=${() => setAsking('extend')}>Extend package</button>`}
     </div>
-    ${asking && html`<div class="card item">
-      <label class="lab">${asking === 'extend' ? 'Ask the care team to add one more session to the package' : 'Ask the care team for a make-up class'} (note, optional)
-        <textarea class="in" maxlength="300" value=${note} onInput=${(e) => setNote(e.target.value)} placeholder="For example: she was unwell, prefers an evening class" /></label>
-      <div class="row"><button class="btn" disabled=${busy} onClick=${ask}>Send to care team</button><button class="btn2" onClick=${() => setAsking(null)}>Cancel</button></div>
-    </div>`}
   </div>`;
 }
 
@@ -941,7 +923,7 @@ function OnesDone({ list, today, reload, empty, reset }) {
         <td class="nw"><${Phone} n=${s.phone} /></td>
         <td>${typeOf(s.title)}</td>
         <${SessCell} x=${s} />
-        <td><${Attendance} p=${{ sessionId: s.id, name: s.client, att: s.att, attBy: s.attBy, followup: s.followup }} reload=${reload} /></td>
+        <td><${Attendance} p=${{ sessionId: s.id, name: s.client, att: s.att, attBy: s.attBy }} reload=${reload} /></td>
       </tr>`)}</tbody></table></div>${pager.bar}`;
 }
 
@@ -998,7 +980,7 @@ function ClientSessions({ c, today, reload, group }) {
       <tbody>${past.map((s) => html`<tr>
         <${DateTime} x=${s} date=${fmtDate(s.date)} />
         <td>${s.title}${sessOf(s) && html`<span class="hint">${sessOf(s).slice(3)}</span>`}</td>
-        <td><${Attendance} p=${{ sessionId: s.id, name: c.name, att: s.att, attBy: s.attBy, followup: s.followup }} reload=${reload} /></td>
+        <td><${Attendance} p=${{ sessionId: s.id, name: c.name, att: s.att, attBy: s.attBy }} reload=${reload} /></td>
       </tr>`)}</tbody></table></div>` : html`<p class="muted">No sessions have happened yet.</p>`}
     ${next.length > 0 && html`<div class="scroll"><table class="t done stackm">
       <thead><tr><th scope="col">Coming up</th><th scope="col" class="d-only">Time</th><th scope="col">Session</th><th scope="col"><span class="sr">Change</span></th></tr></thead>
@@ -1018,12 +1000,10 @@ function ClientSessions({ c, today, reload, group }) {
 // ---------- the owner's pages ----------
 const OWNER_NAV = [
   { key: 'experts', label: 'Experts', subs: [] },
-  { key: 'followups', label: 'Follow-ups', subs: [] },
   { key: 'changes', label: 'Changes', subs: [] },
 ];
 const OWNER_TITLES = {
   experts: 'Experts',
-  followups: 'Follow-ups',
   changes: 'Changes',
 };
 const teachLabel = (t) => (t.group && t.one ? 'Group and 1-to-1' : t.group ? 'Group' : t.one ? '1-to-1' : 'Nothing yet');
@@ -1032,21 +1012,16 @@ function Owner({ me, signOut }) {
   const [hash, go] = useHash();
   const cur = OWNER_NAV.some((t) => t.key === hash) ? hash : 'experts';
   const [data, setData] = useState(null);
-  const [fus, setFus] = useState(null);
   const [chg, setChg] = useState(null);
   const [err, setErr] = useState('');
-  const reload = useCallback(() => Promise.all([api('/api/owner/experts').then(setData), api('/api/owner/followups').then((d) => setFus(d.followups)), api('/api/owner/changes').then((d) => setChg(d.changes))])
+  const reload = useCallback(() => Promise.all([api('/api/owner/experts').then(setData), api('/api/owner/changes').then((d) => setChg(d.changes))])
     .then(() => setErr(''), (x) => setErr(x.message)), []);
   useEffect(() => { reload(); }, []);
   const title = OWNER_TITLES[cur];
-  const openFus = fus?.filter((f) => f.status === 'open').length ?? 0, openChg = chg?.filter((x) => x.status === 'open').length ?? 0;
-  const nav = OWNER_NAV.map((t) => (t.key === 'followups' && openFus ? { ...t, label: `Follow-ups (${openFus})` } : t.key === 'changes' && openChg ? { ...t, label: `Changes (${openChg})` } : t));
+  const openChg = chg?.filter((x) => x.status === 'open').length ?? 0;
+  const nav = OWNER_NAV.map((t) => (t.key === 'changes' && openChg ? { ...t, label: `Changes (${openChg})` } : t));
   let body = html`<p class="muted">Loading…</p>`;
-  if (data && fus && chg) {
-    if (cur === 'experts') body = html`<${OwnerExperts} data=${data} reload=${reload} />`;
-    else if (cur === 'changes') body = html`<${OwnerChanges} list=${chg} reload=${reload} />`;
-    else body = html`<${OwnerFollowups} list=${fus} reload=${reload} />`;
-  }
+  if (data && chg) body = cur === 'changes' ? html`<${OwnerChanges} list=${chg} reload=${reload} />` : html`<${OwnerExperts} data=${data} reload=${reload} />`;
   return html`<${Shell} me=${me} line="Owner" nav=${nav} page=${cur} go=${go} title=${title} signOut=${signOut}>
     ${err && html`<p class="err" role="alert">${err}</p>`}${body}</${Shell}>`;
 }
@@ -1141,25 +1116,6 @@ function OwnerChanges({ list, reload }) {
       <td class="nw">${slotText(x.before)}</td>
       <td class="nw">${x.action === 'cancel' ? html`<span class="neg">Cancelled</span>` : slotText(x.after)}${linkNote(x)}</td>
       <td>${isOpen ? html`<button class="btn2" disabled=${busy === x.id} onClick=${() => done(x)}>Mark done</button>` : html`<span class="chip green">Done</span>`}</td></tr>`)}</tbody></table></div>`;
-  return html`
-    ${open.length ? table(open, true) : html`<p class="good">Nothing waiting.</p>`}
-    ${closed.length > 0 && html`<h2 class="h2">Done in the last 30 days</h2>${table(closed, false)}`}`;
-}
-
-function OwnerFollowups({ list, reload }) {
-  const [busy, setBusy] = useState(0);
-  const done = async (f) => {
-    setBusy(f.id);
-    try { await api('/api/owner/followups/done', { id: f.id }); toast('Marked done. The expert sees it.'); await reload(); } catch (x) { toast(x.message, true); }
-    setBusy(0);
-  };
-  const open = list.filter((f) => f.status === 'open'), closed = list.filter((f) => f.status !== 'open');
-  const table = (rows, isOpen) => html`<div class="scroll"><table class="t"><thead><tr><th scope="col">Asked</th><th scope="col">Expert</th><th scope="col">Client</th><th scope="col">Missed</th><th scope="col">Asked for</th><th scope="col">Note</th><th scope="col"><span class="sr">Action</span></th></tr></thead>
-    <tbody>${rows.map((f) => html`<tr>
-      <td>${new Date(f.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</td><td>${f.expert}</td><td><b>${f.client}</b><span class="hint muted">${f.customerId}</span></td>
-      <td>${f.title}${f.date ? `, ${fmtDate(f.date)} ${fmtTime(f.start)}` : ''}</td>
-      <td>${f.action === 'extend' ? 'One more session in the package' : 'A make-up class'}</td><td>${f.note || '—'}</td>
-      <td>${isOpen ? html`<button class="btn2" disabled=${busy === f.id} onClick=${() => done(f)}>Mark done</button>` : html`<span class="chip green">Done</span>`}</td></tr>`)}</tbody></table></div>`;
   return html`
     ${open.length ? table(open, true) : html`<p class="good">Nothing waiting.</p>`}
     ${closed.length > 0 && html`<h2 class="h2">Done in the last 30 days</h2>${table(closed, false)}`}`;

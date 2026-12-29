@@ -1,7 +1,7 @@
 // The dashboard's API: /api/...  Every answer is JSON. Calls that change something must be POST with a JSON body;
 // the sign-in cookie is SameSite=Strict, so other websites cannot make them.
 import { login, sendReset, resetPassword, changePassword, usesDefault, sessionCookie, clearCookie, signedIn, isSecure, cleanEmail, validEmail } from './auth.mjs';
-import { expertView, markAttendance, askFollowup, changeSession, cancelSession, addSession, ownerExperts, setAccess, followups, followupDone, changes, changeHandled } from './data.mjs';
+import { expertView, markAttendance, changeSession, cancelSession, addSession, ownerExperts, setAccess, changes, changeHandled } from './data.mjs';
 import { connectStart, connectFinish, disconnect, oauthReady } from './connect.mjs';
 import { timesOf, saveTimes, addLeave, removeLeave } from './times.mjs';
 import { setCalKey, removeCalKey } from './calsched.mjs';
@@ -43,12 +43,12 @@ function tooMany(req, what, max) {
 export async function handleApi(req, res, url) {
   const path = url.pathname, method = req.method;
   try {
-    // --- a family's Join link (no sign-in: the link itself, and the email booked for the session) ---
+    // --- a family's Join link (no sign-in: the link itself, shown only to that family in the app) ---
     if (path === '/api/join/info' && method === 'GET') return send(res, 200, await joinInfo(url.searchParams.get('t') ?? ''));
     if (path === '/api/join' && method === 'POST') {
       if (tooMany(req, 'join', 30)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
       const b = await readJson(req);
-      return send(res, 200, await join(String(b.t ?? ''), String(b.email ?? '')));
+      return send(res, 200, await join(String(b.t ?? '')));
     }
     // --- signing in ---
     if (path === '/api/auth/login' && method === 'POST') {
@@ -109,7 +109,6 @@ export async function handleApi(req, res, url) {
       if (me.role !== 'expert') return send(res, 403, { error: 'Only for experts.' });
       if (path === '/api/expert' && method === 'GET') return send(res, 200, await expertView(me));
       if (path === '/api/expert/attendance' && method === 'POST') { const b = await readJson(req); await markAttendance(me, b.sessionId, b.status); return send(res, 200, { ok: true }); }
-      if (path === '/api/expert/followup' && method === 'POST') { const b = await readJson(req); await askFollowup(me, b.sessionId, b.action, b.note); return send(res, 200, { ok: true }); }
       if (path === '/api/expert/session/change' && method === 'POST') return send(res, 200, { ok: true, ...(await changeSession(me, await readJson(req))) });
       if (path === '/api/expert/session/cancel' && method === 'POST') return send(res, 200, { ok: true, ...(await cancelSession(me, await readJson(req))) });
       if (path === '/api/expert/session/add' && method === 'POST') return send(res, 200, { ok: true, ...(await addSession(me, await readJson(req))) });
@@ -132,8 +131,6 @@ export async function handleApi(req, res, url) {
         return send(res, 200, { ok: true });
       }
       if (path === '/api/owner/access' && method === 'POST') { const b = await readJson(req); await setAccess(me, String(b.proId ?? ''), !!b.enabled); return send(res, 200, { ok: true }); }
-      if (path === '/api/owner/followups' && method === 'GET') return send(res, 200, { followups: await followups() });
-      if (path === '/api/owner/followups/done' && method === 'POST') { const b = await readJson(req); await followupDone(me, b.id); return send(res, 200, { ok: true }); }
       if (path === '/api/owner/changes' && method === 'GET') return send(res, 200, { changes: await changes() });
       if (path === '/api/owner/changes/done' && method === 'POST') { const b = await readJson(req); await changeHandled(me, b.id); return send(res, 200, { ok: true }); }
     }

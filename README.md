@@ -23,9 +23,8 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
 - **Today** lists all of today's classes and sessions. Once a class has ended it shows how many booked, came and
   were absent; **Mark attendance** (or **See who came**) opens the names to mark each person present or absent.
 - **Completed** is a table, one row per class (date and time, class, booked, came, absent, not marked). Clicking a
-  class opens everyone who booked it, to mark or change attendance. For someone absent, the expert can ask the care
-  team for a make-up class or to extend the package by one session. The care team does it in the admin dashboard,
-  then marks it done on the owner's **Follow-ups** page. 1-to-1 sessions are a table too, attendance in each row.
+  class opens everyone who booked it, to mark or change attendance. 1-to-1 sessions are a table too, attendance in
+  each row.
 - **Upcoming** is a table too: date, time, class (and how many booked) or client, and the meeting link to copy or
   open. **Change** opens the date, start, end and meeting link to change, and **Cancel this class** (or session).
   For a group class the change is for everyone booked into it. Today's classes and sessions that have not ended have
@@ -36,7 +35,7 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
 - Meeting links come from the Cal.com booking (Zoom or Google Meet). A booking with no video link is shown in red.
 - **Clients** has Active (a session still to come; shown first) and Completed (every booking done, with the last
   session). Clicking a client opens their sessions: each one that has ended with whether they came (to mark or
-  change, and for an absence ask for a make-up or extra session), then what is still to come, each with **Change**
+  change), then what is still to come, each with **Change**
   (move or cancel it for this client only). **Add a session** adds one more for the client: same booking and
   service, at a new date and time, shown as an "extra session" (for a group class it joins the class at that time,
   with its meeting link). Clients appear by name only: no phone numbers or emails.
@@ -52,7 +51,6 @@ Sign in with an address listed in `OWNER_EMAILS`.
   with no email must get one in the admin dashboard first). **Block** signs one out at once and keeps them out (for
   someone who has left, say); **Unblock** lets them back. Making an expert inactive in the admin dashboard also
   stops them.
-- **Follow-ups**: make-ups and extensions experts asked for.
 - **Changes**: sessions experts moved, cancelled or added: when, who, the session, what it was and what it is now.
   Tell the client (and update Cal.com if needed), then **Mark done**.
 
@@ -121,7 +119,6 @@ GRANT SELECT, INSERT, UPDATE ON cradlewell.sessions TO 'experts_dashboard'@'loca
 GRANT SELECT ON cradlewell.custom_services TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_access TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_attendance TO 'experts_dashboard'@'localhost';
-GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_followups TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_passwords TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_resets TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_changes TO 'experts_dashboard'@'localhost';
@@ -152,21 +149,21 @@ For Join-link attendance, an existing install also needs the `xd_joins` line.
 (MySQL lets you grant on these tables before they exist; the dashboard makes them.)
 
 On its first start the server makes its tables: `xd_access` (experts the owner blocked), `xd_attendance`,
-`xd_followups`, `xd_changes`, `xd_passwords`, `xd_resets`, `xd_meetings` (meetings checked on Zoom or Google Meet), `xd_links` (meetings
+`xd_changes`, `xd_passwords`, `xd_resets`, `xd_meetings` (meetings checked on Zoom or Google Meet), `xd_links` (meetings
 it made), `xd_busy` (times experts are busy in their Google Calendar), `xd_connections`
 (each expert's connected Zoom or Google account, its tokens encrypted with a key made from `XD_SECRET`), `xd_joins`
-(families who opened their Join link with the email booked for the session).
+(families who tapped their session's Join link, with the email they registered).
 
 ## Attendance from the Join link
 
 Every confirmed online session gets its own Join link, `<XD_PUBLIC_URL>/join/<token>`, and the server writes it into
-the session (`joinUrl`) every minute, so the app's **Join** button opens it instead of the bare meeting link. The page
-asks for the email; only the email on the family's account opens the meeting (6 wrong tries in 15 minutes and it
-waits). The right email sends them to the meeting and marks them **present** (locked, like a Zoom mark). The link opens
-15 minutes before the start and closes at the end.
+the session (`joinUrl`) every minute, so the app's **Join** button opens it instead of the bare meeting link. The link
+is the family's own (only their signed-in app shows it), so there is nothing to type: tapping it marks them
+**present** (locked, like a Zoom mark) and opens the meeting. It opens 5 minutes before the start and closes at the
+end.
 
 - Set `XD_PUBLIC_URL` on the live server, or the links point to localhost.
-- A family with no email on file is sent to the meeting but not marked; the expert marks them.
+- If a family forwards their Join link, whoever taps it marks them present.
 - No one is marked absent by this: the expert marks absences.
 - Anyone who joins from the meeting link itself (a Cal.com or Google invite) is not tracked.
 
@@ -182,7 +179,6 @@ or Google Meet who joined, and fills in attendance:
 - Only a class or session without a Zoom or Meet link (or one Zoom or Google has no record of) is left for the expert
   to mark.
 - It never changes a mark someone already made. A mark it makes is **locked**: nobody can change it on the dashboard.
-  The expert can still ask the care team for a make-up for someone it marked absent.
 - If Zoom or Google has no record yet, it looks again (15, 30, 45 … minutes later, about 7 hours in all).
 
 Only meetings whose link has a Zoom meeting ID (`zoom.us/j/…`) or a Meet code (`meet.google.com/abc-defg-hij`) can be

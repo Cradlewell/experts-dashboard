@@ -1,14 +1,13 @@
-// Join-click attendance (lib/join.mjs). Families join their online session through their own Join link, served
-// here (public/join.html). They type the email Cradlewell has for them; when it matches, the click is kept in
-// xd_joins, they are marked present (locked, marked_by 'auto:join') and sent on to the meeting.
-// A family with no email on file still gets to the meeting, but is not marked: the expert marks them.
+// Join-click attendance (lib/join.mjs). Each online session has its own Join link, shown only to that family in the
+// Cradlewell app (the session belongs to them, with the email they registered). Tapping it (public/join.html) keeps
+// the click in xd_joins, marks them present (locked, marked_by 'auto:join') and sends them on to the meeting.
 // Every minute the Join link of each coming online session is written into it ($.joinUrl), where the Cradlewell app
 // reads it for its Join button.
 import { db } from './db.mjs';
 import { env } from './env.mjs';
 import { nowIST, addDays } from '../lib/time.mjs';
 import { meetingLink } from '../lib/sessions.mjs';
-import { joinToken, readJoinToken, sameEmail, joinWindow } from '../lib/join.mjs';
+import { joinToken, readJoinToken, joinWindow } from '../lib/join.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status, expose: true });
 const secret = () => process.env.XD_SECRET;
@@ -31,35 +30,22 @@ export async function joinInfo(token, now = nowIST()) {
   return { title: s.title, expert: s.expert ?? '', date: s.date, start: s.start, end: s.end, state };
 }
 
-// Wrong emails per Join link, in memory: a few tries, then it waits.
-const wrong = new Map();
-const MAX_WRONG = 6;
-
-// The family's email checked; the click kept and attendance marked; the meeting link to go to.
-export async function join(token, email, now = nowIST()) {
+// The click kept and attendance marked; the meeting link to go to.
+export async function join(token, now = nowIST()) {
   const s = await sessionOf(token);
   if (s.status === 'cancelled') throw fail(400, 'This session was cancelled.');
   const w = joinWindow(s, now);
-  if (w === 'early') throw fail(400, 'You can join from 15 minutes before the session starts.');
+  if (w === 'early') throw fail(400, 'You can join from 5 minutes before the session starts.');
   if (w === 'over') throw fail(400, 'This session has ended.');
   const link = meetingLink(parse(s.data).meetUrl);
   if (!link.ok) throw fail(503, 'The meeting link is not ready yet. Please try again in a few minutes, or ask the Cradlewell team.');
-  if (s.email) {
-    const k = `${s.id}`, t = wrong.get(k);
-    if (t && Date.now() - t.at < 15 * 60e3 && t.n >= MAX_WRONG) throw fail(429, 'Too many tries. Please wait 15 minutes, or ask the Cradlewell team.');
-    if (!sameEmail(email, s.email)) {
-      wrong.set(k, { n: (t && Date.now() - t.at < 15 * 60e3 ? t.n : 0) + 1, at: t && Date.now() - t.at < 15 * 60e3 ? t.at : Date.now() });
-      throw fail(403, 'This is not the email booked for this session. Use the email you gave Cradlewell.');
-    }
-    wrong.delete(k);
-    const at = Date.now();
-    await db().query(`INSERT INTO xd_joins (session_id, email, first_at, last_at, clicks) VALUES (?,?,?,?,1)
-      ON DUPLICATE KEY UPDATE last_at = VALUES(last_at), clicks = clicks + 1`, [s.id, String(s.email).toLowerCase(), at, at]);
-    // Present, locked. A mark from Zoom or Google Meet stays as it is.
-    await db().query(`INSERT INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?,?,?,'present','auto:join',?)
-      ON DUPLICATE KEY UPDATE status = IF(marked_by LIKE 'auto:%', status, 'present'), marked_at = IF(marked_by LIKE 'auto:%', marked_at, VALUES(marked_at)),
-        marked_by = IF(marked_by LIKE 'auto:%', marked_by, 'auto:join')`, [s.id, s.pro_id, s.customer_id, at]);
-  }
+  const at = Date.now();
+  await db().query(`INSERT INTO xd_joins (session_id, email, first_at, last_at, clicks) VALUES (?,?,?,?,1)
+    ON DUPLICATE KEY UPDATE last_at = VALUES(last_at), clicks = clicks + 1`, [s.id, s.email ? String(s.email).toLowerCase() : null, at, at]);
+  // Present, locked. A mark from Zoom or Google Meet stays as it is.
+  await db().query(`INSERT INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?,?,?,'present','auto:join',?)
+    ON DUPLICATE KEY UPDATE status = IF(marked_by LIKE 'auto:%', status, 'present'), marked_at = IF(marked_by LIKE 'auto:%', marked_at, VALUES(marked_at)),
+      marked_by = IF(marked_by LIKE 'auto:%', marked_by, 'auto:join')`, [s.id, s.pro_id, s.customer_id, at]);
   return { url: link.url };
 }
 

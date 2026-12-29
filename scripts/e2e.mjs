@@ -123,15 +123,11 @@ try {
   const autoView = (await call('/api/expert', { cookie: neha })).json;
   check('the page says it came from Zoom', autoView.groupCompleted[1].people[0].attBy === 'zoom');
   check("cannot mark another expert's session", (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: other.id, status: 'present' } })).status === 404);
-  check('make-up for someone present refused', (await call('/api/expert/followup', { cookie: neha, body: { sessionId: done.sessionId, action: 'makeup' } })).status === 400);
-  check('ask for a make-up', (await call('/api/expert/followup', { cookie: neha, body: { sessionId: done2.sessionId, action: 'makeup', note: 'Was unwell' } })).status === 200);
-  check('asked once only', (await call('/api/expert/followup', { cookie: neha, body: { sessionId: done2.sessionId, action: 'makeup' } })).status === 400);
-  const absentOne = view.oneCompleted[0];
-  await call('/api/expert/attendance', { cookie: neha, body: { sessionId: absentOne.id, status: 'absent' } });
-  check('ask to extend a package', (await call('/api/expert/followup', { cookie: neha, body: { sessionId: absentOne.id, action: 'extend' } })).status === 200);
+  check('make-up requests are gone', (await call('/api/expert/followup', { cookie: neha, body: { sessionId: done2.sessionId, action: 'makeup' } })).status === 404);
   view = (await call('/api/expert', { cookie: neha })).json;
   const c0 = view.groupCompleted[0];
-  check('the class shows the marks and the follow-up', c0.people.find((p) => p.sessionId === done2.sessionId)?.followup?.action === 'makeup' && c0.counts.present >= 1);
+  check('the class shows the marks', c0.people.find((p) => p.sessionId === done2.sessionId)?.att === 'absent' && c0.counts.present >= 1 && !('followup' in c0.people[0]));
+  check('the overview counts absences', view.overview.absent >= 1 && !('absentOpen' in view.overview));
 
   // --- changing, cancelling and adding sessions ---
   const one = view.oneUpcoming[0];
@@ -208,11 +204,8 @@ try {
   check('a whole-class move is one change with before and after', wholeMove?.before?.start && wholeMove.after.start === '18:00' && wholeMove.client === null);
   check('mark a change done', (await call('/api/owner/changes/done', { cookie: owner, body: { id: chg[0].id } })).status === 200);
 
-  check('absence with a follow-up stays absent', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done2.sessionId, status: 'present' } })).status === 400);
-
-  const fus = (await call('/api/owner/followups', { cookie: owner })).json.followups;
-  check('owner sees the 2 follow-ups with names', fus.length === 2 && fus.every((f) => f.expert === 'Neha R.' && f.client && f.status === 'open'));
-  check('mark a follow-up done', (await call('/api/owner/followups/done', { cookie: owner, body: { id: fus[0].id } })).status === 200);
+  check('an absence can be changed back to present', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done2.sessionId, status: 'present' } })).status === 200);
+  check('the owner has no Follow-ups page', (await call('/api/owner/followups', { cookie: owner })).status === 404);
 
   // --- Neha connects her own Zoom and Google (Zoom and Google faked here) ---
   const realFetch = globalThis.fetch;
@@ -563,7 +556,7 @@ try {
   check('server files are not served', (await call('/../server/db.mjs')).status === 404 && (await call('/%2e%2e/.env.local')).status === 404);
   check('app.js served', (await call('/app.js')).status === 200);
 
-  // --- Join-click attendance: the family's own Join link, with the email booked for the session ---
+  // --- Join-click attendance: the family's own Join link: tap Join, nothing to type ---
   {
     const n = nowIST(), hm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
     const mins = Number(n.time.slice(0, 2)) * 60 + Number(n.time.slice(3, 5));
@@ -586,19 +579,19 @@ try {
     check('Join page: the session, open now, never the family\'s email', info.status === 200 && info.json.state === 'open' && info.json.title === 'Lactation Consultation'
       && !JSON.stringify(info.json).includes('join.family'), JSON.stringify(info.json));
     check('a made-up or changed Join link: refused', (await call('/api/join/info?t=CW-S-JN1.AAAAAAAAAAAAAAAAAAAAAA')).status === 404
-      && (await call('/api/join', { body: { t: tok(j1).replace('JN1', 'JN2'), email: 'join.family@mail.test' } })).status === 404);
+      && (await call('/api/join', { body: { t: tok(j1).replace('JN1', 'JN2') } })).status === 404);
     const att = async (id) => (await db().query('SELECT status, marked_by FROM xd_attendance WHERE session_id = ?', [id]))[0][0] ?? null;
-    check('another email: refused, not marked', (await call('/api/join', { body: { t: tok(j1), email: 'someone@mail.test' } })).status === 403 && await att('CW-S-JN1') === null);
-    const ok = await call('/api/join', { body: { t: tok(j1), email: '  Join.Family@MAIL.test ' } });
-    check('the email booked (any case): sent to the meeting, marked present', ok.status === 200 && ok.json.url === 'https://meet.google.com/abc-defg-hij'
+    check('not marked before the tap', await att('CW-S-JN1') === null);
+    const ok = await call('/api/join', { body: { t: tok(j1) } });
+    check('tapping Join (nothing to type): sent to the meeting, marked present', ok.status === 200 && ok.json.url === 'https://meet.google.com/abc-defg-hij'
       && JSON.stringify(await att('CW-S-JN1')) === '{"status":"present","marked_by":"auto:join"}', JSON.stringify(ok.json));
-    check('the click is kept', (await db().query("SELECT clicks FROM xd_joins WHERE session_id = 'CW-S-JN1'"))[0][0]?.clicks === 1);
+    check('the click is kept, with the email they registered', JSON.stringify((await db().query("SELECT email, clicks FROM xd_joins WHERE session_id = 'CW-S-JN1'"))[0][0]) === '{"email":"join.family@mail.test","clicks":1}');
     await db().query("UPDATE sessions SET date = ? WHERE id = 'CW-S-JN1'", [addDays(n.date, -1)]);
     check('the expert cannot change a mark from the Join link', (await call('/api/expert/attendance', { cookie: await signIn('meera@example.com'), body: { sessionId: 'CW-S-JN1', status: 'absent' } })).status === 403);
-    const ne = await call('/api/join', { body: { t: tok(j2), email: 'anything@mail.test' } });
-    check('no email on file: still sent to the meeting, not marked (the expert marks them)', ne.status === 200 && ne.json.url && await att('CW-S-JN2') === null);
+    const ne = await call('/api/join', { body: { t: tok(j2) } });
+    check('no email on file: also sent to the meeting and marked present', ne.status === 200 && ne.json.url && (await att('CW-S-JN2'))?.marked_by === 'auto:join');
     check('before the Join link opens: said so, not marked', (await call(`/api/join/info?t=${encodeURIComponent(tok(j3))}`)).json.state === 'early'
-      && (await call('/api/join', { body: { t: tok(j3), email: 'join.family@mail.test' } })).status === 400 && await att('CW-S-JN3') === null);
+      && (await call('/api/join', { body: { t: tok(j3) } })).status === 400 && await att('CW-S-JN3') === null);
   }
 
   // --- too many wrong passwords for one email: it waits, even for the right one ---

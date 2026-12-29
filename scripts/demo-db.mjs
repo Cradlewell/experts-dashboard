@@ -34,7 +34,7 @@ export async function makeDemo(database = process.env.MYSQL_DATABASE || 'cradlew
   await admin.query(`INSERT INTO meta (k, v) VALUES ('version', 1)`);
   process.env.MYSQL_DATABASE = database;
   await connect(); // the dashboard's own xd_ tables
-  for (const t of ['xd_access', 'xd_attendance', 'xd_followups', 'xd_changes', 'xd_meetings', 'xd_connections', 'xd_links', 'xd_busy', 'xd_hours', 'xd_calkeys', 'xd_passwords', 'xd_resets', 'xd_joins']) await admin.query(`DELETE FROM ${t}`);
+  for (const t of ['xd_access', 'xd_attendance', 'xd_changes', 'xd_meetings', 'xd_connections', 'xd_links', 'xd_busy', 'xd_hours', 'xd_calkeys', 'xd_passwords', 'xd_resets', 'xd_joins']) await admin.query(`DELETE FROM ${t}`);
 
   const experts = [
     ['CW-E-101', 'Neha R.', 'Yoga Instructor', 'neha@example.com', 'Online (Zoom)', ['prenatal-yoga', 'postnatal-yoga'], 'https://cal.com/neha-yoga'],
