@@ -18,7 +18,7 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
 | Group classes | Today · Upcoming · Completed |
 | 1-to-1 sessions | Today · Upcoming · Completed |
 | Clients | Group · 1-to-1 |
-| My times | weekly hours like Cal.com's availability page (each day on or off, with its ranges) and date overrides (days off), for experts on the Cradlewell calendar; the same hours read from Cal.com, read only, for the rest |
+| My times | weekly hours like Cal.com's availability page (each day on or off, with its ranges), for experts on the Cradlewell calendar (days off are set by the Cradlewell team in the admin dashboard); the same hours read from Cal.com, read only, for the rest; for an expert whose booking link is on HashCal (`https://cal.hashboard.in/<name>/<page>`), that page's weekly times and session length, read only (changed in HashCal) |
 
 - **Today** lists all of today's classes and sessions. Once a class has ended it shows how many booked, came and
   were absent; **Mark attendance** (or **See who came**) opens the names to mark each person present or absent.
@@ -34,14 +34,19 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
   remembers the choice), with page numbers.
 - Meeting links come from the Cal.com booking (Zoom or Google Meet). A booking with no video link is shown in red.
 - **Clients** has Active (a session still to come; shown first) and Completed (every booking done, with the last
-  session). Clicking a client opens their sessions: each one that has ended with whether they came (to mark or
-  change), then what is still to come, each with **Change**
-  (move or cancel it for this client only). **Add a session** adds one more for the client: same booking and
-  service, at a new date and time, shown as an "extra session" (for a group class it joins the class at that time,
-  with its meeting link). Clients appear by name only: no phone numbers or emails.
+  session). Clicking a client opens their sessions: each one that has ended with whether they came (to mark once),
+  then what is still to come, each with **Change** (move or cancel it for this client only). Experts cannot add
+  sessions. Clients appear by name only: no phone numbers or emails.
 - Changes go straight into the app's `sessions` table: cancelling sets the status to `cancelled`, the app's own way
   (no row is deleted). The dashboard does not email the client or change Cal.com: the owner's **Changes** page lists
   each change for that.
+
+### Messages
+
+Experts chat with the clients who have a session with them today (India time) on the Messages tab; the menu badge
+counts unread messages from them only. A name search sits on top. Text, photos (JPG, PNG, WebP), PDFs and Word files up to 10 MB. It uses the Cradlewell app's
+own chat tables (chat_messages, chat_files; the Cradlewell server makes them), so the family reads and answers in the app
+(Appointment details → Message). The Cradlewell server deletes messages and files 48 hours after they were sent.
 
 ## What the owner sees
 
@@ -77,13 +82,13 @@ expert to change it on their first sign-in.
 ```bash
 npm install
 cp .env.example .env.local      # then fill it in (see below)
-npm run demo-db                 # optional: a demo database (cradlewell_xd_demo) with 6 experts and their sessions
+npm run demo-db                 # optional: a demo database (cradlewell_xd_demo) with 7 experts and their sessions
 npm start                       # http://localhost:5180
 ```
 
 For the demo database set `MYSQL_DATABASE=cradlewell_xd_demo`, `OWNER_EMAILS=owner@example.com` and
 `XD_DEV_CODES=1` (emails, such as Forgot password links, are printed in the terminal instead of sent). Demo
-experts: neha@, sowmya@, meera@, ritu@, kavya@example.com (password `expert@123`), and Pooja (no email, so she cannot).
+experts: neha@, sowmya@, meera@, ritu@, kavya@, anjali@example.com (password `expert@123`), and Pooja (no email, so she cannot).
 `npm run demo-db` refuses any database whose name does not end in `_demo` or `_test`.
 
 Tests: `npm test` (rules) and `npm run test:e2e` (the whole server against `cradlewell_xd_test`).
@@ -114,10 +119,11 @@ GRANT SELECT ON cradlewell.professionals TO 'experts_dashboard'@'localhost';
 GRANT UPDATE (work_days, slots, day_slots) ON cradlewell.professionals TO 'experts_dashboard'@'localhost';
 GRANT SELECT ON cradlewell.customers TO 'experts_dashboard'@'localhost';
 GRANT UPDATE (version) ON cradlewell.customers TO 'experts_dashboard'@'localhost';
-GRANT SELECT, INSERT, DELETE ON cradlewell.leaves TO 'experts_dashboard'@'localhost';
 GRANT SELECT, UPDATE ON cradlewell.meta TO 'experts_dashboard'@'localhost';
 GRANT SELECT, INSERT, UPDATE ON cradlewell.sessions TO 'experts_dashboard'@'localhost';
 GRANT SELECT ON cradlewell.custom_services TO 'experts_dashboard'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON cradlewell.chat_messages TO 'experts_dashboard'@'localhost';
+GRANT SELECT, INSERT ON cradlewell.chat_files TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_access TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_attendance TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_passwords TO 'experts_dashboard'@'localhost';
@@ -138,7 +144,7 @@ GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_push_key TO 'exper
 ```
 
 For the Cradlewell calendar (below), an existing install also needs the `professionals` UPDATE, `customers` UPDATE,
-`leaves`, `meta`, `xd_links` and `xd_busy` lines: My times saves days, times and leave where the app reads them and
+`meta`, `xd_links` and `xd_busy` lines: My times saves days and times where the app reads them and
 tells the app to load again; meeting links are saved in the session and the family's app told. The Cradlewell app's own
 database user reads `xd_busy` (it has every right on its database already).
 
@@ -188,18 +194,27 @@ reminder. Signing out turns it off in that browser. Each browser is turned on se
 - The push services of Google, Mozilla, Apple and Microsoft carry the message, encrypted so only that browser can read
   it. The server only ever sends to those services.
 
-## Attendance from the Join link
+## The Join link
 
 Every confirmed online session gets its own Join link, `<XD_PUBLIC_URL>/join/<token>`, and the server writes it into
 the session (`joinUrl`) every minute, so the app's **Join** button opens it instead of the bare meeting link. The link
-is the family's own (only their signed-in app shows it), so there is nothing to type: tapping it marks them
-**present** (locked, like a Zoom mark) and opens the meeting. It opens 5 minutes before the start and closes at the
-end.
+is the family's own (only their signed-in app shows it), so there is nothing to type. It opens 5 minutes before the
+start and closes at the end.
 
+- The Join page asks for the camera and microphone (**Allow camera and microphone**, with a preview), then
+  **Join now** opens the meeting and marks them **present** (shown as "Joined from the app"; nobody can change it).
+  Those who never press it are marked from Zoom or Google Meet (below), or by the expert.
+- No meeting link yet: the page says it is waiting for the teacher and opens as soon as the link is shared.
+- Each Join now is kept (`xd_joins`).
+
+### Sharing a class link on the day (yoga)
+
+A yoga teacher (any group class) can paste the meeting link a few minutes before the class: on **Group classes →
+Today**, each of today's classes has **Meeting link for everyone booked**. Paste the Zoom or Google Meet link, press
+**Share link** and confirm. It is saved in every booking of that class (the dashboard never replaces it) and each
+family's app is told, so their Join session opens it. The card then shows **Link shared** and how many have joined
+so far; **Change link** shares a new one.
 - Set `XD_PUBLIC_URL` on the live server, or the links point to localhost.
-- If a family forwards their Join link, whoever taps it marks them present.
-- No one is marked absent by this: the expert marks absences.
-- Anyone who joins from the meeting link itself (a Cal.com or Google invite) is not tracked.
 
 ## Attendance from Zoom and Google Meet
 
@@ -264,21 +279,24 @@ calendar:
 - **Times.** **My times** looks like Cal.com's availability page. **Weekly hours**: each day on or off, with one or
   more ranges (9:00am – 12:00pm, + for another, × to remove), and a copy button to give other days the same hours.
   **Session length** (15 minutes to 2 hours) turns the ranges into the start times the app books from: 9:00am –
-  12:00pm at 1 hour gives 9:00, 10:00 and 11:00. **Save** saves the week. **Date overrides** are days off (leave).
+  12:00pm at 1 hour gives 9:00, 10:00 and 11:00. **Save** saves the week. Days off (leave) are set by the Cradlewell team in the admin dashboard.
   Each weekday's start times are saved in `professionals.day_slots` (`work_days` and `slots` are kept too, for older
   app versions); the ranges as typed are kept in `xd_hours`, so they show back the same. The app offers families those times, minus what is booked, what the care team keeps free, and
   the times the expert is busy in their own Google Calendar (copied every 10 minutes into `xd_busy`: times only, never
   what the events are).
+- **Yoga times.** Prenatal and postnatal yoga run at the times the Cradlewell team sets in the admin dashboard (one
+  timetable per class, `custom_services.group_class`). A yoga teacher's weekly hours may not take one of those times
+  away: saving hours that drop a time the old hours covered is refused, naming the class (e.g. "Prenatal Yoga at 6:30
+  pm on Wednesdays"). Hours that never covered it are left alone, and nothing moves on its own.
 - **On Cal.com.** Each expert has their own Cal.com account. Only the owner adds an expert's Cal.com API key (from
   that expert's Cal.com → Settings → Developer → API keys), on the owner's **Experts** page next to their Cal.com link
   (**Add key**, **Change key**, **Remove**); experts cannot add or remove one. With a key, My times shows the schedule their booking link's event uses,
-  with Weekly hours, Date overrides (a day unavailable, or its own hours) and the event's **Session length** to change,
+  with Weekly hours and the event's **Session length** to change (date overrides already in Cal.com are kept as they are),
   and **Save** writes them to Cal.com (a new length is for bookings from then on; booked sessions keep their times). The key is checked first (it must be for the account in their booking link) and kept sealed in
   `xd_calkeys` with `XD_SECRET`, and never sent back to any page. A Cradlewell key in `CAL_API_KEY` works too, for any
   expert whose link is on that one account. Without a key: the same Weekly hours, read only, worked out from the next
   four weeks of their Cal.com free times, and **Edit in Cal.com**.
-- **Booked sessions first.** Turning off a day, removing a time or adding leave (or, on Cal.com, a date override)
-  where families have booked is refused:
+- **Booked sessions first.** Turning off a day or removing a time where families have booked is refused:
   the page lists those sessions, each with **Reschedule**, and the change saves once they are moved. Group classes keep
   their own fixed times. If the care team changes the days or times in the admin form, the per-day times are cleared
   and the admin's times apply to every working day.

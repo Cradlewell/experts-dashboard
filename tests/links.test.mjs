@@ -23,6 +23,9 @@ test('the dashboard looks after placeholders and its own links, never Cal.com or
   assert.equal(managed({ meetUrl: 'https://meet.google.com/abc-defg-hij', calUid: 'u1' }), false);
   assert.equal(managed({ meetUrl: 'https://meet.google.com/abc-defg-hij' }), false);
   assert.equal(managed({ meetUrl: 'https://meet.google.com/abc-defg-hij', xdLink: true }), true);
+  // A link the expert pasted on today's card is theirs, even a personal Zoom room the dashboard cannot read.
+  assert.equal(managed({ meetUrl: 'https://zoom.us/my/neha', pasted: true }), false);
+  assert.equal(managed({ meetUrl: 'https://meet.google.com/abc-defg-hij', xdLink: true, pasted: true }), false);
   // A dashboard link of a meeting since removed (the class moved): still looked after, so it gets a new meeting.
   assert.equal(managed({ meetUrl: 'https://zoom.us/j/12345678901', xdLink: true }), true);
 });

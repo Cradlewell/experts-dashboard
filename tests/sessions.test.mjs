@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildItems, groupClasses, split, clientRows, meetingLink, teachesOf, kindOf, sessionTitle, usedApp } from '../lib/sessions.mjs';
+import { buildItems, groupClasses, split, clientRows, meetingLink, teachesOf, kindOf, sessionTitle, usedApp, clientCounts } from '../lib/sessions.mjs';
 import { hasEnded } from '../lib/time.mjs';
 
 const now = { date: '2026-12-23', time: '12:00' };
@@ -51,7 +51,7 @@ test('client rows count what each client came to', () => {
     row('c', 'c1', '2026-12-26', '08:00', '09:00', {}, 'Asha'),
   ], now, new Map([['a', 'present']]));
   const [c] = clientRows(items, 'one');
-  assert.deepEqual({ ...c, sessions: undefined }, { id: 'c1', name: 'Asha', phone: '', booked: 3, present: 1, absent: 0, unmarked: 1, next: { date: '2026-12-26', start: '08:00' }, last: { date: '2026-12-21', start: '08:00' }, sessions: undefined });
+  assert.deepEqual({ ...c, sessions: undefined }, { id: 'c1', name: 'Asha', booked: 3, present: 1, absent: 0, unmarked: 1, next: { date: '2026-12-26', start: '08:00' }, last: { date: '2026-12-21', start: '08:00' }, sessions: undefined });
   // Each session, newest first, with whether she came.
   assert.deepEqual(c.sessions.map((s) => [s.date, s.ended, s.att]), [['2026-12-26', false, null], ['2026-12-21', true, null], ['2026-12-20', true, 'present']]);
 });
@@ -84,4 +84,17 @@ test('the meeting app comes from the links the expert really uses', () => {
   assert.equal(usedApp(['https://zoom.us/j/85012345678', 'https://zoom.us/j/85012345679', 'https://meet.google.com/abc-defg-hij']), 'Zoom');
   assert.equal(usedApp(['https://meet.google.com/abc-defg-hij', 'https://app.cal.com/booking/x']), 'Google Meet');
   assert.equal(usedApp(['https://app.cal.com/booking/x', '', null]), '');
+});
+
+test('client counts: ten single bookings are 1 of 10 ... 10 of 10, by time; group classes counted apart', () => {
+  const all = [
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `S${i}`, customer_id: 'C1', date: `2026-12-${String(20 - i).padStart(2, '0')}`, start: '10:00', group: false })),
+    { id: 'G1', customer_id: 'C1', date: '2026-12-01', start: '09:00', group: true },
+    { id: 'X1', customer_id: 'C2', date: '2026-12-05', start: '09:00', group: false },
+  ];
+  const c = clientCounts(all);
+  assert.deepEqual(c.get('S9'), { num: 1, total: 10 }); // the earliest
+  assert.deepEqual(c.get('S0'), { num: 10, total: 10 });
+  assert.deepEqual(c.get('G1'), { num: 1, total: 1 });
+  assert.deepEqual(c.get('X1'), { num: 1, total: 1 });
 });

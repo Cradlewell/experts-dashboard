@@ -1,13 +1,14 @@
 // The dashboard's API: /api/...  Every answer is JSON. Calls that change something must be POST with a JSON body;
 // the sign-in cookie is SameSite=Strict, so other websites cannot make them.
 import { login, sendReset, resetPassword, changePassword, usesDefault, sessionCookie, clearCookie, signedIn, isSecure, cleanEmail, validEmail } from './auth.mjs';
-import { expertView, markAttendance, changeSession, cancelSession, addSession, ownerExperts, setAccess, changes, changeHandled } from './data.mjs';
+import { expertView, markAttendance, changeSession, cancelSession, shareLink, ownerExperts, setAccess, changes, changeHandled } from './data.mjs';
 import { connectStart, connectFinish, disconnect, oauthReady } from './connect.mjs';
-import { timesOf, saveTimes, addLeave, removeLeave } from './times.mjs';
+import { timesOf, saveTimes } from './times.mjs';
 import { setCalKey, removeCalKey } from './calsched.mjs';
 import { allExperts } from './experts.mjs';
 import { joinInfo, join } from './join.mjs';
 import { pushOn, serverKey, subscribe, unsubscribe } from './push.mjs';
+import { chatList, chatThread, chatSend, chatFile, chatFileGet, FILE_MAX } from './messages.mjs';
 import { nav } from '../lib/tabs.mjs';
 import { env } from './env.mjs';
 
@@ -28,6 +29,16 @@ async function readJson(req) {
   let size = 0; const chunks = [];
   for await (const c of req) { size += c.length; if (size > MAX_BODY) throw Object.assign(new Error('Too much data.'), { status: 413, expose: true }); chunks.push(c); }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw Object.assign(new Error('Bad JSON.'), { status: 400, expose: true }); }
+}
+
+// A file sent as it is (Content-Type application/octet-stream: a page on another site cannot send that without asking
+// first, and the sign-in cookie is SameSite=Strict), up to max bytes.
+async function readFile(req, max) {
+  if (!/^application\/octet-stream\b/i.test(req.headers['content-type'] ?? '')) throw Object.assign(new Error('Send the file.'), { status: 415, expose: true });
+  if (Number(req.headers['content-length']) > max) throw Object.assign(new Error('Files can be up to 10 MB.'), { status: 413, expose: true });
+  let size = 0; const chunks = [];
+  for await (const c of req) { size += c.length; if (size > max) throw Object.assign(new Error('Files can be up to 10 MB.'), { status: 413, expose: true }); chunks.push(c); }
+  return Buffer.concat(chunks);
 }
 
 // The visitor's address. Behind a web server (nginx) on this machine set XD_BEHIND_PROXY=1: then it is the last
@@ -116,13 +127,34 @@ export async function handleApi(req, res, url) {
       if (path === '/api/expert' && method === 'GET') return send(res, 200, await expertView(me));
       if (path === '/api/expert/attendance' && method === 'POST') { const b = await readJson(req); await markAttendance(me, b.sessionId, b.status); return send(res, 200, { ok: true }); }
       if (path === '/api/expert/session/change' && method === 'POST') return send(res, 200, { ok: true, ...(await changeSession(me, await readJson(req))) });
+      if (path === '/api/expert/class/link' && method === 'POST') return send(res, 200, { ok: true, ...(await shareLink(me, await readJson(req))) });
       if (path === '/api/expert/session/cancel' && method === 'POST') return send(res, 200, { ok: true, ...(await cancelSession(me, await readJson(req))) });
-      if (path === '/api/expert/session/add' && method === 'POST') return send(res, 200, { ok: true, ...(await addSession(me, await readJson(req))) });
       if (start && method === 'GET') return redirect(res, await connectStart(me, start[1], req));
       if (path === '/api/expert/times' && method === 'GET') return send(res, 200, await timesOf(me, url.searchParams.get('fresh') === '1'));
       if (path === '/api/expert/times' && method === 'POST') return send(res, 200, { ok: true, ...(await saveTimes(me, await readJson(req))) });
-      if (path === '/api/expert/leave' && method === 'POST') { await addLeave(me, await readJson(req)); return send(res, 200, { ok: true }); }
-      if (path === '/api/expert/leave/remove' && method === 'POST') { const b = await readJson(req); await removeLeave(me, b.id); return send(res, 200, { ok: true }); }
+      // Messages: the client list, one conversation (after: only newer messages), send one.
+      if (path === '/api/expert/messages' && method === 'GET') return send(res, 200, await chatList(me));
+      if (path === '/api/expert/messages/thread' && method === 'GET') return send(res, 200, { messages: await chatThread(me, url.searchParams.get('c'), url.searchParams.get('after')) });
+      if (path === '/api/expert/messages/send' && method === 'POST') {
+        if (tooMany(req, 'chat', 120)) return send(res, 429, { error: 'Too many messages. Please wait a few minutes.' });
+        const b = await readJson(req);
+        return send(res, 200, { message: await chatSend(me, b.customerId, b.text) });
+      }
+      // A file: POST the bytes with ?c=<client>&name=<file name>; GET ?id=<message> opens one (images and PDFs in the
+      // browser, Word files download), sandboxed so nothing in it can run on this site.
+      if (path === '/api/expert/messages/file' && method === 'POST') {
+        if (tooMany(req, 'chat-file', 30)) return send(res, 429, { error: 'Too many files. Please wait a few minutes.' });
+        const buf = await readFile(req, FILE_MAX);
+        return send(res, 200, { message: await chatFile(me, url.searchParams.get('c'), url.searchParams.get('name'), buf) });
+      }
+      if (path === '/api/expert/messages/file' && method === 'GET') {
+        const f = await chatFileGet(me, url.searchParams.get('id'));
+        const inline = /^(image\/|application\/pdf$)/.test(f.type);
+        res.writeHead(200, { 'Content-Type': f.type, 'Content-Length': f.data.length, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox", 'Cross-Origin-Resource-Policy': 'same-origin',
+          'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${f.name.replace(/[^\w .()-]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(f.name)}` });
+        return res.end(f.data);
+      }
       // Browser notifications: the server's public key (for the browser to subscribe with), turn on, turn off.
       if (path === '/api/expert/push/key' && method === 'GET') return send(res, 200, pushOn() ? { key: (await serverKey()).publicKey } : { key: null });
       if (path === '/api/expert/push/subscribe' && method === 'POST') { await subscribe(me, await readJson(req)); return send(res, 200, { ok: true }); }

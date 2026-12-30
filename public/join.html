@@ -13,9 +13,14 @@
       <section class="card signin" aria-labelledby="jh">
         <div class="brand"><img src="/logo.webp" alt="" /><div><b>Cradlewell</b><span>Join your session</span></div></div>
         <div><h1 id="jh">Join session</h1><p class="muted" id="what">Loading…</p></div>
-        <p class="muted" id="note" hidden></p>
+        <p class="muted" id="note" role="status" hidden></p>
+        <div class="jprep" id="prep" hidden>
+          <div class="jcam"><video id="cam" autoplay muted playsinline hidden></video><span id="camoff">Camera off</span></div>
+          <p class="muted" id="perm">Allow your camera and microphone so your teacher can see and hear you.</p>
+          <button class="btn2" id="allow" type="button">Allow camera and microphone</button>
+          <button class="btn" id="go" type="button">Join now</button>
+        </div>
         <p class="err" role="alert" id="err" hidden></p>
-        <button class="btn" id="go" type="button" hidden>Try again</button>
       </section>
     </div>
     <script type="module" src="/join.js"></script>

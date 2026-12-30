@@ -1,11 +1,12 @@
 // What the dashboard reads and writes. Every expert function takes the signed-in expert and only touches their own
 // sessions. Every expert can do everything on their own dashboard: mark attendance, and change,
 // cancel or add their own sessions (written to the app's sessions table, and noted in xd_changes for the owner).
-import { randomInt } from 'node:crypto';
 import { db } from './db.mjs';
 import { nowIST, addDays, hasEnded, toMin, canChange, CHANGE_BEFORE, isDate } from '../lib/time.mjs';
 import { fail, json } from '../lib/util.mjs';
-import { buildItems, groupClasses, split, clientRows, meetingLink, usedApp } from '../lib/sessions.mjs';
+import { bookingApp } from './bookapp.mjs';
+import { chatUnread } from './messages.mjs';
+import { buildItems, groupClasses, split, clientRows, meetingLink, usedApp, clientCounts } from '../lib/sessions.mjs';
 import { nav } from '../lib/tabs.mjs';
 import { allExperts } from './experts.mjs';
 import { connectionsOf, connectionsByPro } from './connect.mjs';
@@ -15,11 +16,11 @@ import { appForServices } from '../lib/links.mjs';
 
 const PAST_DAYS = 60, NEXT_DAYS = 60;
 
-// An expert's sessions from PAST_DAYS ago to NEXT_DAYS ahead (cancelled ones left out), with each client's name and
-// phone number (never their email).
+// An expert's sessions from PAST_DAYS ago to NEXT_DAYS ahead (cancelled ones left out), with each client's name only
+// (never their phone number or email).
 async function sessionsOf(proId, now) {
   const [rows] = await db().query(
-    `SELECT s.id, s.customer_id, s.service_id, s.title, s.date, s.start, s.end, s.status, s.data, c.name AS client, c.mobile AS phone
+    `SELECT s.id, s.customer_id, s.service_id, s.title, s.date, s.start, s.end, s.status, s.data, c.name AS client
      FROM sessions s LEFT JOIN customers c ON c.id = s.customer_id
      WHERE s.pro_id = ? AND s.status <> 'cancelled' AND s.date BETWEEN ? AND ? ORDER BY s.date, s.start`,
     [proId, addDays(now.date, -PAST_DAYS), addDays(now.date, NEXT_DAYS)]);
@@ -28,7 +29,12 @@ async function sessionsOf(proId, now) {
   // attBy: 'zoom' or 'meet' when the mark was filled in from the meeting (server/autoatt.mjs), 'join' from the family's
   // tap on their own Join link in the app (server/join.mjs); not by a person.
   const autoBy = new Map(att.filter((a) => a.marked_by.startsWith('auto:')).map((a) => [a.session_id, a.marked_by.slice(5)]));
-  return buildItems(rows, now, new Map(att.map((a) => [a.session_id, a.status])))
+  // "3 of 10": counted over all the client's bookings with this expert, not only these days'.
+  const clients = [...new Set(rows.map((r) => r.customer_id).filter(Boolean))];
+  const [all] = clients.length ? await db().query(
+    `SELECT id, customer_id, date, start, JSON_EXTRACT(data, '$.group') = true AS \`group\` FROM sessions
+     WHERE pro_id = ? AND status <> 'cancelled' AND customer_id IN (?)`, [proId, clients]) : [[]];
+  return buildItems(rows, now, new Map(att.map((a) => [a.session_id, a.status])), clientCounts(all.map((s) => ({ ...s, group: !!Number(s.group) }))))
     .map((x) => ({ ...x, attBy: autoBy.get(x.id) ?? null }));
 }
 
@@ -39,13 +45,15 @@ export async function expertView(me, now = nowIST()) {
   // calendar: 'own' (the Cradlewell calendar: they set their times on "My times", links are made in their account) or
   // 'cal' (Cal.com). connectApp: the account to connect: Zoom for yoga, else Google.
   const out = { me: { name: me.name, email: me.email, designation: me.expert.designation, app: usedApp(items.map((x) => x.meetUrl)), calUrl: me.expert.calUrl, teaches,
-    calendar: me.expert.calUrl ? 'cal' : 'own', connectApp: appForServices(me.expert.services) }, now, nav: nav(teaches) };
+    calendar: me.expert.calUrl ? 'cal' : 'own', connectApp: appForServices(me.expert.services) }, now, nav: nav(teaches),
+    unreadMessages: await chatUnread(me).catch(() => 0) };
 
   const groups = split(groupClasses(items), now);
   const ones = split(items.filter((x) => x.kind === 'one'), now);
   // Before a group class only the number booked is shown, not the names (names come with attendance, once it ends).
   // sessionId: one session of the class, to change or cancel the whole class with.
-  const countOnly = ({ people, counts, ...c }) => ({ ...c, booked: people.length, sessionId: people[0].sessionId });
+  // joined: how many pressed Join now on their Join link (marked present then).
+  const countOnly = ({ people, counts, ...c }) => ({ ...c, booked: people.length, sessionId: people[0].sessionId, joined: people.filter((p) => p.attBy === 'join').length });
   out.groupToday = groups.today.map((c) => (c.ended ? { ...c, booked: c.people.length } : countOnly(c)));
   out.groupUpcoming = groups.upcoming.map(countOnly);
   out.groupCompleted = groups.completed;
@@ -60,13 +68,15 @@ export async function expertView(me, now = nowIST()) {
   // The Overview: every class and 1-to-1 session in the window (PAST_DAYS back to NEXT_DAYS ahead), oldest first. The
   // page counts them for Today, This week, This month or the dates picked. present / absent: how many were marked so.
   // people (name and mark, for the Present and Absent cards): only once it has ended; before that a group class is
-  // just the number booked.
+  // just the number booked. clients: the ids of everyone booked (for the Total clients card; names come from the Clients tab).
   const marks = (list) => ({ present: list.filter((p) => p.att === 'present').length, absent: list.filter((p) => p.att === 'absent').length });
   out.overview = {
     sessions: [
       ...groupClasses(items).map((c) => ({ kind: 'group', title: c.title, date: c.date, start: c.start, end: c.end, ended: c.ended, booked: c.people.length, link: c.link,
+        clients: c.people.map((p) => p.clientId),
         ...marks(c.people), ...(c.ended ? { people: c.people.map((p) => ({ name: p.name, att: p.att })) } : {}) })),
       ...items.filter((x) => x.kind === 'one').map((x) => ({ kind: 'one', title: x.title, date: x.date, start: x.start, end: x.end, ended: x.ended, booked: 1, who: x.client, link: x.link,
+        clients: [x.clientId],
         ...marks([x]), ...(x.ended ? { people: [{ name: x.client, att: x.att }] } : {}) })),
     ].sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)),
   };
@@ -83,28 +93,23 @@ async function ownSession(me, sessionId, q = db()) {
   return { ...s, data, kind: data.group === true ? 'group' : 'one' };
 }
 
-// Mark someone present or absent, or change the mark. Only after the session has ended, and not a mark filled in
-// from Zoom or Google Meet (server/autoatt.mjs): those are locked.
+// Mark someone present or absent, once: a mark is final (the expert's own too, as well as one filled in from Zoom,
+// Google Meet or the Join link). Only after the session has ended.
 export async function markAttendance(me, sessionId, status, now = nowIST()) {
   if (!['present', 'absent'].includes(status)) throw fail(400, 'Choose present or absent.');
   const s = await ownSession(me, sessionId);
   if (!(s.status === 'completed' || hasEnded(s.date, s.end, now))) throw fail(400, 'You can mark attendance once the session has ended.');
   const markOf = async () => (await db().query('SELECT status, marked_by FROM xd_attendance WHERE session_id = ?', [s.id]))[0][0];
   const cur = await markOf();
-  if (locked(cur)) throw lockedError(cur);
-  if (cur?.status === status) return;
-  // The lock is in the SQL too: a mark from Zoom, Google Meet or the Join link saved a moment ago stays as it is.
-  await db().query(
-    `INSERT INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?,?,?,?,?,?)
-     ON DUPLICATE KEY UPDATE status = IF(marked_by LIKE 'auto:%', status, VALUES(status)),
-       marked_at = IF(marked_by LIKE 'auto:%', marked_at, VALUES(marked_at)), marked_by = IF(marked_by LIKE 'auto:%', marked_by, VALUES(marked_by))`,
+  if (cur) throw markedError(cur);
+  // INSERT IGNORE: a mark saved a moment ago (another tab, Zoom, Google Meet) stays as it is.
+  const [r] = await db().query(`INSERT IGNORE INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?,?,?,?,?,?)`,
     [s.id, me.id, s.customer_id, status, me.email, Date.now()]);
-  const now2 = await markOf();
-  if (locked(now2)) throw lockedError(now2);
+  if (!r.affectedRows) throw markedError(await markOf());
 }
-const locked = (m) => !!m?.marked_by.startsWith('auto:');
-const lockedError = (m) => fail(403, m.marked_by === 'auto:join' ? 'They joined from their Join link in the app, so it cannot be changed.'
-  : `This was marked from ${m.marked_by === 'auto:zoom' ? 'Zoom' : 'Google Meet'}, so it cannot be changed.`);
+const markedError = (m) => fail(403, m.marked_by === 'auto:join' ? 'They joined from their Join link in the app, so it cannot be changed.'
+  : m.marked_by.startsWith('auto:') ? `This was marked from ${m.marked_by === 'auto:zoom' ? 'Zoom' : 'Google Meet'}, so it cannot be changed.`
+  : `Already marked ${m.status}. A mark cannot be changed.`);
 
 // --- changing, cancelling and adding sessions -------------------------------------------------------------
 // These write to the Cradlewell app's sessions table. Cancelling sets status 'cancelled', the way the app does; no row
@@ -183,6 +188,28 @@ export async function changeSession(me, { sessionId, whole, date, start, end, me
   });
 }
 
+// Share a meeting link with everyone booked into one of today's group classes: the expert pastes it a few minutes
+// before the start (yoga: their own Zoom) and confirms. It is saved in each session (pasted: the dashboard never
+// replaces it), and each family's app is told, so their Join link opens it. Until the class ends; again to change it.
+export async function shareLink(me, { sessionId, meetUrl }, now = nowIST()) {
+  const link = checkLink(meetUrl);
+  if (!link) throw fail(400, 'Paste the meeting link first.');
+  if (!meetingLink(link).ok) throw fail(400, 'That is a booking page, not a meeting link. Paste the Zoom or Google Meet link.');
+  return inTx(async (q) => {
+    const rows = await targets(me, sessionId, true, q);
+    const s = rows[0];
+    if (s.data.group !== true) throw fail(400, 'Only a group class link is shared here.');
+    if (s.date !== now.date) throw fail(400, 'A link is shared on the day of the class.');
+    if (s.status === 'completed' || hasEnded(s.date, s.end, now)) throw fail(400, 'This class has ended.');
+    for (const r of rows) {
+      await q.query(`UPDATE sessions SET data = JSON_SET(data, '$.meetUrl', ?, '$.xdLink', CAST('false' AS JSON), '$.pasted', CAST('true' AS JSON))
+        WHERE id = ? AND pro_id = ?`, [link, r.id, me.id]);
+    }
+    await q.query('UPDATE customers SET version = version + 1 WHERE id IN (?)', [[...new Set(rows.map((r) => r.customer_id))]]); // their app reloads
+    return { people: rows.length };
+  });
+}
+
 // Cancel a session (or with whole, a whole group class). The app's own way: status 'cancelled'. Only until an hour
 // before it starts, like a change.
 export async function cancelSession(me, { sessionId, whole }, now = nowIST()) {
@@ -192,34 +219,6 @@ export async function cancelSession(me, { sessionId, whole }, now = nowIST()) {
     for (const r of rows) await q.query(`UPDATE sessions SET status = 'cancelled' WHERE id = ? AND pro_id = ?`, [r.id, me.id]);
     await note(q, me, 'cancel', rows, slot(rows[0]), null);
     return { people: rows.length };
-  });
-}
-
-// One more session for a client: a copy of one of their sessions (same booking, service and kind) at a new date and
-// time, marked extra. For a group class it joins the class already at that time, with its meeting link.
-export async function addSession(me, { sessionId, date, start, end, meetUrl }, now = nowIST()) {
-  checkWhen(date, start, end, now);
-  const link = checkLink(meetUrl);
-  return inTx(async (q) => {
-    const [[src]] = await q.query(`SELECT ${COLS} FROM sessions WHERE id = ? AND pro_id = ?`, [String(sessionId ?? ''), me.id]);
-    if (!src) throw fail(404, 'Session not found.');
-    const data = json(src.data);
-    let url = link, xdLink = false;
-    if (!url && data.group === true) {
-      const [[same]] = await q.query(
-        `SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) AS url, JSON_EXTRACT(data, '$.xdLink') = true AS xd FROM sessions
-         WHERE pro_id = ? AND service_id = ? AND date = ? AND start = ? AND status <> 'cancelled' LIMIT 1`,
-        [me.id, src.service_id, date, start]);
-      url = same?.url ?? ''; xdLink = !!Number(same?.xd);
-    }
-    // Not copied: the source's Join link, its Cal.com booking and whose link it was (this is a new session).
-    const { seq, of, joinUrl, calUid, xdLink: _x, ...rest } = data;
-    const row = { ...src, id: `CW-S-XD${Date.now().toString(36).toUpperCase()}${randomInt(100, 999)}`, date, start, end,
-      status: ['cancelled', 'completed'].includes(src.status) ? 'confirmed' : src.status, data: { ...rest, meetUrl: url, xdLink, extra: true, addedBy: 'experts-dashboard' } };
-    await q.query(`INSERT INTO sessions (${COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [row.id, row.booking_id, row.customer_id, row.pro_id, row.service_id, row.title, row.date, row.start, row.end, row.mode, row.status, JSON.stringify(row.data)]);
-    await note(q, me, 'add', [row], null, slot(row));
-    return { id: row.id };
   });
 }
 
@@ -247,7 +246,14 @@ export async function ownerExperts(now = nowIST()) {
   // app: from the expert's own session links (the admin dashboard's setting is Google Meet for everyone).
   // connected: the Zoom or Google accounts they connected themselves ([{app, broken}]). calKey: the Cal.com API key the
   // owner added for them ({username, addedAt}, never the key itself), or null.
-  return experts.map((e) => ({ ...e, app: usedApp(urls.get(e.id) ?? []), connected: conns.get(e.id) ?? [], calKey: calKeys.get(e.id) ?? null, counts: counts.get(e.id) ?? { today: 0, upcoming: 0, toMark: 0, noLink: 0 } }));
+  // The app their booking link uses now (appFrom: 'Cal.com' or 'HashCal'): new bookings get that, whatever older
+  // sessions used (a link changed from Cal.com to HashCal). Without a booking link, or when it does not say: the app
+  // of their sessions' links. The booking pages are asked at the same time.
+  return Promise.all(experts.map(async (e) => {
+    const b = e.calUrl ? await bookingApp(e.calUrl) : { app: '', from: '' };
+    const app = b.app || usedApp(urls.get(e.id) ?? []);
+    return { ...e, app, appFrom: b.app ? b.from : '', connected: conns.get(e.id) ?? [], calKey: calKeys.get(e.id) ?? null, counts: counts.get(e.id) ?? { today: 0, upcoming: 0, toMark: 0, noLink: 0 } };
+  }));
 }
 
 // Every expert can sign in. The owner can block one (someone who left, say) and unblock them again.

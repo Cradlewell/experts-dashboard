@@ -111,7 +111,7 @@ export async function syncLinks(now = Date.now()) {
     for (const r of rows) {
       const d = json(r.data);
       const s = { id: r.id, customerId: r.customer_id, serviceId: r.service_id, title: r.title, date: r.date, start: r.start, end: r.end, status: r.status,
-        group: d.group === true, calUid: d.calUid, meetUrl: d.meetUrl, xdLink: d.xdLink === true, email: r.client_email, proName: r.pro_name };
+        group: d.group === true, calUid: d.calUid, meetUrl: d.meetUrl, xdLink: d.xdLink === true, pasted: d.pasted === true, email: r.client_email, proName: r.pro_name };
       const mkey = meetingKey(s), k = `${r.pro_id}|${mkey}`;
       if (!meetings.has(k)) meetings.set(k, { proId: r.pro_id, mkey, sessions: [] });
       meetings.get(k).sessions.push(s);

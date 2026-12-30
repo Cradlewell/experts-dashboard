@@ -1,19 +1,20 @@
 // "My times": an expert on the Cradlewell calendar (no Cal.com link) sets their weekly hours, like Cal.com's
-// availability page (each day on or off, with one or more ranges), and days off (date overrides, kept as leave).
+// availability page (each day on or off, with one or more ranges). Days off are set in the admin dashboard.
 // The app books from start times: the ranges become start times every `step` minutes (lib/hours.mjs), and the ranges
 // themselves are kept in xd_hours so the page shows them as typed. Saved where the Cradlewell app keeps them
-// (professionals.day_slots, with work_days and slots; the leaves table); then the app is told to load again.
-// Booked sessions come first: a change that would leave one without its time (a day turned off, a time removed, leave)
+// (professionals.day_slots, with work_days and slots); then the app is told to load again.
+// Booked sessions come first: a change that would leave one without its time (a day turned off, a time removed)
 // is refused with the list of those sessions, to move first (Change), then save again.
 // An expert with a Cal.com link sets all this in Cal.com: the page shows the weekly hours their Cal.com free times
 // show (read only).
 import { db } from './db.mjs';
-import { nowIST, addDays, canChange, isDate } from '../lib/time.mjs';
+import { nowIST, addDays, canChange } from '../lib/time.mjs';
 import { fail, json, list } from '../lib/util.mjs';
-import { calLink } from '../lib/sessions.mjs';
+import { calLink, hashLink } from '../lib/sessions.mjs';
 import { cleanWeek, weekOf, lostSessions } from '../lib/links.mjs';
-import { cleanHours, cleanWeekHours, cleanOverrides, guessStep, weekHours, slotsFromHours, hoursFromFree, lostByHours } from '../lib/hours.mjs';
+import { cleanHours, cleanWeekHours, cleanOverrides, guessStep, weekHours, slotsFromHours, hoursFromFree, lostByHours, hoursFromHashCal } from '../lib/hours.mjs';
 import { calHours, saveCalHours } from './calsched.mjs';
+import { YOGA, yogaTakenAway } from '../lib/classes.mjs';
 
 
 async function bump() {
@@ -78,11 +79,38 @@ async function calOpen(calUrl, from, to, fresh = false) {
   }
 }
 
+// --- HashCal experts (https://cal.hashboard.in/<username>/<page>): the weekly times of their booking page, from the
+// same public HashCal call its booking page makes (no key), read only. Kept 5 minutes like the Cal.com free times.
+const hashCache = new Map();
+async function hashTimes(calUrl, fresh = false) {
+  const l = hashLink(calUrl);
+  const hit = hashCache.get(calUrl);
+  if (hit && Date.now() - hit.at < (fresh ? FRESH : KEEP)) return hit.r;
+  try {
+    const r = await fetch(`https://calapi.hashboard.in/api/v1/public/${encodeURIComponent(l.username)}/${encodeURIComponent(l.slug)}`, { signal: AbortSignal.timeout(15e3) });
+    if (r.status === 404) return { error: 'HashCal has no booking page at your link. Ask the Cradlewell team to check it.' };
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !Array.isArray(j.availability)) throw new Error(`HTTP ${r.status}`);
+    const out = { hours: hoursFromHashCal(j.availability), length: Number(j.duration) || null, timeZone: String(j.timezone ?? ''),
+      daysOff: (Array.isArray(j.blockedDates) ? j.blockedDates : []).map((b) => String(b?.date ?? b ?? '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort() };
+    for (const [k, v] of hashCache) if (Date.now() - v.at >= KEEP) hashCache.delete(k);
+    hashCache.set(calUrl, { at: Date.now(), r: out });
+    return out;
+  } catch (e) {
+    console.error(`HashCal times (${calUrl}): ${e.message}`);
+    return { error: 'Could not load your times from HashCal right now. Please try again in a few minutes.' };
+  }
+}
+
 const AHEAD = 365; // booked sessions are looked at a year ahead
 const CAL_DAYS = 28; // Cal.com: the weekly hours are read from the next four weeks of free times
 
 export async function timesOf(me, fresh = false, now = nowIST()) {
   const last = addDays(now.date, AHEAD);
+  if (onCal(me) && hashLink(me.expert.calUrl)) {
+    const h = await hashTimes(me.expert.calUrl, fresh);
+    return { calendar: 'cal', provider: 'hashcal', today: now.date, editable: false, ...h, daysOff: (h.daysOff ?? []).filter((d) => d >= now.date) };
+  }
   if (onCal(me)) {
     // With the Cal.com API key the owner added for them: their Cal.com schedule, to change here. Without: the hours
     // their free times show, read only.
@@ -92,12 +120,10 @@ export async function timesOf(me, fresh = false, now = nowIST()) {
     const c = await calOpen(me.expert.calUrl, now.date, addDays(now.date, CAL_DAYS - 1), fresh);
     return { calendar: 'cal', today: now.date, editable: false, ...(c.error ? { error: c.error } : hoursFromFree(c.open)) };
   }
-  const [leaves] = await db().query('SELECT id, from_date, to_date, reason FROM leaves WHERE pro_id = ? AND to_date >= ? ORDER BY from_date', [me.id, now.date]);
   const week = await savedWeek(me);
   return {
     calendar: 'own', today: now.date, now: now.time, last, week, ...(await savedHours(me, week)),
     booked: await comingUp(me, now, ' AND s.date <= ?', [last]),
-    leaves: leaves.map((l) => ({ id: l.id, from: l.from_date, to: l.to_date, reason: l.reason })),
   };
 }
 
@@ -120,6 +146,7 @@ async function savedHours(me, week) {
 
 // The week: weekly hours ({hours, step}), turned into the start times the app books.
 export async function saveTimes(me, body, now = nowIST()) {
+  if (hashLink(me.expert.calUrl)) throw fail(400, 'Your times are set in your HashCal account. Change them there.');
   if (onCal(me)) { // weekly hours and date overrides, saved to their Cal.com schedule
     const h = cleanWeekHours(body?.hours);
     if (h.error) throw fail(400, h.error);
@@ -139,7 +166,14 @@ export async function saveTimes(me, body, now = nowIST()) {
   if (h.error) throw fail(400, h.error);
   const t = cleanWeek({ week: h.week });
   if (t.error) throw fail(400, /at least one day/.test(t.error) ? 'Turn on at least one day, with hours.' : t.error);
-  const lost = lostSessions((await comingUp(me, now)).filter((x) => !x.group), await savedWeek(me), t.week);
+  // Yoga runs at the times the Cradlewell team set: these hours may not take one away.
+  const before = await savedWeek(me);
+  const yoga = yogaTakenAway(await yogaClassesOf(me), (await savedHours(me, before)).hours, h.hours);
+  if (yoga.length) {
+    const list = [...new Set(yoga.map((x) => x.text))];
+    throw fail(409, `Your yoga ${list.length === 1 ? 'class runs' : 'classes run'} then: ${list.slice(0, 3).join(', ')}${list.length > 3 ? ` and ${list.length - 3} more` : ''}. Keep ${list.length === 1 ? 'that time' : 'those times'} in your hours, or ask the Cradlewell team to move the class.`);
+  }
+  const lost = lostSessions((await comingUp(me, now)).filter((x) => !x.group), before, t.week);
   if (lost.length) throw blocked(`${lost.length === 1 ? 'A family has' : `${lost.length} families have`} booked ${lost.length === 1 ? 'a time' : 'times'} you are taking away. Reschedule ${lost.length === 1 ? 'it' : 'them'} first, then try again.`, lost);
   try {
     await db().query(`UPDATE professionals SET work_days = ?, slots = ?, day_slots = ? WHERE id = ? AND kind = 'expert'`,
@@ -154,24 +188,18 @@ export async function saveTimes(me, body, now = nowIST()) {
   return { week: t.week };
 }
 
-// Leave: no family can book these days. Booked sessions on them must be moved first (the admin dashboard's rule).
-export async function addLeave(me, body, now = nowIST()) {
-  ownCalendar(me);
-  const from = String(body?.from ?? ''), to = String(body?.to || from), reason = String(body?.reason ?? '').trim().slice(0, 120) || 'Leave';
-  if (!isDate(from) || !isDate(to) || to < from) throw fail(400, 'Choose the first and last day of your leave.');
-  if (from < now.date) throw fail(400, 'Leave cannot start in the past. Choose today or a later day.');
-  const [[same]] = await db().query('SELECT from_date, to_date FROM leaves WHERE pro_id = ? AND from_date <= ? AND to_date >= ? LIMIT 1', [me.id, to, from]);
-  if (same) throw fail(409, `You already have leave from ${same.from_date} to ${same.to_date}. Remove it first to change the days.`);
-  const lost = await comingUp(me, now, ' AND s.date BETWEEN ? AND ?', [from, to]);
-  if (lost.length) throw blocked(`You have ${lost.length === 1 ? 'a session' : `${lost.length} sessions`} booked on these days. Reschedule ${lost.length === 1 ? 'it' : 'them'} first, then try again.`, lost);
-  await db().query(`INSERT INTO leaves (pro_id, from_date, to_date, reason, kind) VALUES (?,?,?,?,'leave')`, [me.id, from, to, reason]);
-  await bump();
-}
 
-export async function removeLeave(me, id) {
-  ownCalendar(me);
-  // Only leave as this page adds it: kind 'leave', not over yet. 'absence' rows and past leave stay as the app wrote them.
-  const [r] = await db().query("DELETE FROM leaves WHERE id = ? AND pro_id = ? AND kind = 'leave' AND to_date >= ?", [Number(id) || 0, me.id, nowIST().date]);
-  if (!r.affectedRows) throw fail(404, 'Leave not found.');
-  await bump();
+// --- yoga class times: the weekly hours must keep them ------------------------------------------------------------
+// A yoga class runs at the times the Cradlewell team sets in the admin dashboard (custom_services.group_class); the
+// teacher's weekly hours must not take one of those times away (lib/classes.mjs yogaTakenAway).
+
+// The yoga classes the expert teaches, with their timetable: [{name, group}].
+async function yogaClassesOf(me) {
+  const ids = me.expert.services.filter((id) => YOGA[id]);
+  if (!ids.length) return [];
+  const [rows] = await db().query('SELECT id, name, group_class FROM custom_services WHERE id IN (?)', [ids]);
+  return ids.map((id) => {
+    const r = rows.find((x) => x.id === id), g = json(r?.group_class, null);
+    return { name: r?.name ?? YOGA[id].name, group: g?.days ? g : YOGA[id].group };
+  });
 }

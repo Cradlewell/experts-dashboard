@@ -13,6 +13,12 @@ Object.assign(process.env, { ZOOM_OAUTH_CLIENT_ID: 'test-zoom-id', ZOOM_OAUTH_CL
 
 const { makeDemo } = await import('./demo-db.mjs');
 await makeDemo('cradlewell_xd_test', { quiet: true });
+{ // These checks were written with Neha on Cal.com (the demo has her on the Cradlewell calendar): back on it here.
+  const { connect: c0, db: d0, close: x0 } = await import('../server/db.mjs');
+  await c0();
+  await d0().query("UPDATE professionals SET cal_url = 'https://cal.com/neha-yoga' WHERE id = 'CW-E-101'");
+  await x0();
+}
 const { makeServer } = await import('../server.mjs');
 const { connect, close, db } = await import('../server/db.mjs');
 const { outbox } = await import('../server/mail.mjs');
@@ -98,18 +104,19 @@ try {
 
   // --- Neha: teaches both ---
   const me = (await call('/api/me', { cookie: neha })).json;
-  check('Neha (both): Overview, Group, 1-to-1, Clients, My times', JSON.stringify(me.nav.map((t) => t.key)) === '["overview","group","one","clients","times"]', JSON.stringify(me.nav));
+  check('Neha (both): Overview, Group, 1-to-1, Clients, Messages, My times', JSON.stringify(me.nav.map((t) => t.key)) === '["overview","group","one","clients","messages","times"]', JSON.stringify(me.nav));
   let view = (await call('/api/expert', { cookie: neha })).json;
   check('Neha has group classes today/upcoming/completed', Array.isArray(view.groupToday) && view.groupUpcoming.length > 0 && view.groupCompleted.length > 0);
   check('Neha has 1-to-1 sessions (private yoga)', view.oneCompleted.length > 0 && view.oneUpcoming.length > 0);
   check('Neha has both client lists', view.clientsGroup.length > 0 && view.clientsOne.length > 0);
-  check('clients: name and phone, never email', !/@example/.test(JSON.stringify([view.clientsGroup, view.clientsOne, view.groupCompleted, view.oneCompleted, view.oneUpcoming])) && view.clientsGroup.every((c) => /^\+91 \d{5} \d{5}$/.test(c.phone)));
+  check('clients: name only, never a phone number or email', !/@example/.test(JSON.stringify([view.clientsGroup, view.clientsOne, view.groupCompleted, view.oneCompleted, view.oneUpcoming])) && view.clientsGroup.every((c) => !('phone' in c)));
   check('owner pages closed to experts', (await call('/api/owner/experts', { cookie: neha })).status === 403);
 
   const done = view.groupCompleted[0].people[0], done2 = view.groupCompleted[0].people[1];
   check('mark present', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'present' } })).status === 200);
-  check('change a mark', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'absent' } })).status === 200);
-  check('and change it back', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'present' } })).status === 200);
+  const again = await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'absent' } });
+  check('a mark is final: it cannot be changed', again.status === 403 && /cannot be changed/.test(again.json?.error ?? ''));
+  check('not even to the same mark again', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'present' } })).status === 403);
   check('mark absent', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done2.sessionId, status: 'absent' } })).status === 200);
   check('upcoming group classes: a count, no names', view.groupUpcoming.every((c) => typeof c.booked === 'number' && !('people' in c)));
   check("today's classes: a count, no names", view.groupToday.every((c) => typeof c.booked === 'number' && !('people' in c)));
@@ -117,6 +124,7 @@ try {
   const ov = view.overview.sessions;
   check('overview: classes and 1-to-1 sessions, oldest first', ov.some((x) => x.kind === 'group') && ov.some((x) => x.kind === 'one')
     && ov.every((x, i) => !i || (ov[i - 1].date + ov[i - 1].start) <= (x.date + x.start)));
+  check('overview: every session lists its clients by id only, one per booking (Total clients card)', ov.every((x) => Array.isArray(x.clients) && x.clients.length === x.booked && x.clients.every((id) => typeof id === 'string' && /^CW-C-/.test(id))));
   check('overview: a group class not ended yet is a count, no names', ov.filter((x) => x.kind === 'group' && !x.ended).every((x) => typeof x.booked === 'number' && !('who' in x) && !('people' in x)));
   check('overview: ended ones list who came (name and mark only, no phone numbers)', ov.filter((x) => x.ended).every((x) => x.people?.length === x.booked
     && x.people.every((p) => JSON.stringify(Object.keys(p)) === '["name","att"]')) && !JSON.stringify(ov).includes('phone'));
@@ -157,14 +165,12 @@ try {
   check('change refused: not a date', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: '2026-02-31', start: '10:00', end: '11:00' } })).status === 400);
   const past = addDays(view.now.date, -2);
   check('change refused: into the past', /hour from now/.test((await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: past, start: '10:00', end: '11:00' } })).json?.error ?? ''));
-  check('add refused: in the past', /hour from now/.test((await call('/api/expert/session/add', { cookie: neha, body: { sessionId: one.id, date: past, start: '10:00', end: '11:00' } })).json?.error ?? ''));
   check('change refused: a link that is not https', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '10:00', end: '11:00', meetUrl: 'http://zoom.us/j/1' } })).status === 400);
   check('move a 1-to-1 session and change its link', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '10:00', end: '10:45', meetUrl: 'https://zoom.us/j/999' } })).json?.people === 1);
   const [[moved]] = await db().query('SELECT date, start, end, JSON_UNQUOTE(JSON_EXTRACT(data, "$.meetUrl")) AS url FROM sessions WHERE id = ?', [one.id]);
   check('the move is in the app\'s sessions table', moved.date === moveTo && moved.start === '10:00' && moved.end === '10:45' && moved.url === 'https://zoom.us/j/999', JSON.stringify(moved));
   check("cannot change another expert's session", (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: other.id, date: moveTo, start: '10:00', end: '11:00' } })).status === 404);
   check("cannot cancel another expert's session", (await call('/api/expert/session/cancel', { cookie: neha, body: { sessionId: other.id } })).status === 404);
-  check("cannot add to another expert's client", (await call('/api/expert/session/add', { cookie: neha, body: { sessionId: other.id, date: moveTo, start: '10:00', end: '11:00' } })).status === 404);
 
   const cls = view.groupUpcoming[0];
   const r1 = await call('/api/expert/session/change', { cookie: neha, body: { sessionId: cls.sessionId, whole: true, date: cls.date, start: '18:00', end: '19:00', meetUrl: cls.meetUrl } });
@@ -183,13 +189,7 @@ try {
   view = (await call('/api/expert', { cookie: neha })).json;
   check('the cancelled class is gone from Upcoming', !view.groupUpcoming.some((c) => c.key === movedCls.key));
 
-  const join = view.groupUpcoming.find((c) => c.serviceId === cls.serviceId);
-  const add = await call('/api/expert/session/add', { cookie: neha, body: { sessionId: person.sessions[0].id, date: join.date, start: join.start, end: join.end } });
-  check('add a session for a client', add.status === 200 && !!add.json.id, add.text);
-  view = (await call('/api/expert', { cookie: neha })).json;
-  const joined = view.groupUpcoming.find((c) => c.key === join.key);
-  const added = view.clientsGroup.find((c) => c.id === person.id)?.sessions.find((x) => x.id === add.json.id);
-  check('the new session joins the class at that time, with its link, marked extra', joined?.booked === join.booked + 1 && added?.extra === true && added.meetUrl === join.meetUrl, JSON.stringify(added));
+  check('experts cannot add sessions (Add a session was removed)', (await call('/api/expert/session/add', { cookie: neha, body: { sessionId: person.sessions[0].id, date: moveTo, start: '10:00', end: '11:00' } })).status === 404);
 
   // --- the owner ---
   const owner = await signIn('owner@example.com');
@@ -200,26 +200,26 @@ try {
   // only Cal.com pages (no Zoom or Meet link).
   const appOfE = (id) => list.find((e) => e.id === id)?.app;
   check('meeting app from the real links', appOfE('CW-E-101') === 'Zoom' && appOfE('CW-E-102') === 'Google Meet' && appOfE('CW-E-104') === '', JSON.stringify(list.map((e) => [e.id, e.app])));
-  check('owner sees the 6 experts from the admin dashboard', list.length === 6);
+  check('owner sees the 7 experts from the admin dashboard', list.length === 7);
   check('teaches: Sowmya group, Meera 1-to-1, Neha both', list.find((e) => e.id === 'CW-E-102').teaches.one === false && list.find((e) => e.id === 'CW-E-103').teaches.group === false && list.find((e) => e.id === 'CW-E-101').teaches.one === true);
   check('Kavya: no meeting links (Zoom not connected in Cal.com)', list.find((e) => e.id === 'CW-E-104').counts.noLink > 0);
   check('every expert with an email has access; Pooja (no email) cannot sign in', list.filter((e) => e.email).every((e) => e.access) && list.find((e) => e.id === 'CW-E-106').access === false);
   const kavya = await signIn('kavya@example.com');
   check('Kavya signs in without the owner giving access', !!kavya);
   const kme = (await call('/api/me', { cookie: kavya })).json;
-  check('Kavya (1-to-1 only) has no Group classes tab', JSON.stringify(kme?.nav.map((t) => t.key)) === '["overview","one","clients","times"]'
+  check('Kavya (1-to-1 only) has no Group classes tab', JSON.stringify(kme?.nav.map((t) => t.key)) === '["overview","one","clients","messages","times"]'
     && JSON.stringify(kme.nav.find((t) => t.key === 'clients').subs.map((s) => s.key)) === '["clients.one"]', JSON.stringify(kme?.nav));
   const kview = (await call('/api/expert', { cookie: kavya })).json;
   check('Kavya: both client lists and the group lists (empty)', Array.isArray(kview.clientsGroup) && kview.clientsGroup.length === 0 && Array.isArray(kview.clientsOne) && Array.isArray(kview.groupToday));
   check('experts cannot see the change list', (await call('/api/owner/changes', { cookie: kavya })).status === 403);
 
   const chg = (await call('/api/owner/changes', { cookie: owner })).json.changes;
-  check('owner sees every change experts made, open', chg.length === 5 && chg.every((x) => x.expert === 'Neha R.' && x.status === 'open'), JSON.stringify(chg.map((x) => x.action)));
+  check('owner sees every change experts made, open', chg.length === 4 && chg.every((x) => x.expert === 'Neha R.' && x.status === 'open'), JSON.stringify(chg.map((x) => x.action)));
   const wholeMove = chg.find((x) => x.action === 'change' && x.people > 1);
   check('a whole-class move is one change with before and after', wholeMove?.before?.start && wholeMove.after.start === '18:00' && wholeMove.client === null);
   check('mark a change done', (await call('/api/owner/changes/done', { cookie: owner, body: { id: chg[0].id } })).status === 200);
 
-  check('an absence can be changed back to present', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done2.sessionId, status: 'present' } })).status === 200);
+  check('an absence cannot be changed to present', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done2.sessionId, status: 'present' } })).status === 403);
   check('the owner has no Follow-ups page', (await call('/api/owner/followups', { cookie: owner })).status === 404);
 
   // --- Neha connects her own Zoom and Google (Zoom and Google faked here) ---
@@ -490,23 +490,8 @@ try {
     && JSON.stringify((await saved()).day_slots[1]) === JSON.stringify(tm.week[1]) && (await saved()).day_slots[0][0] === '11:30');
   check('the hours come back as typed', JSON.stringify((await call('/api/expert/times', { cookie: meera })).json.hours[0]) === '[{"start":"11:30","end":"13:15"}]');
   check('overlapping hours: refused', (await call('/api/expert/times', { cookie: meera, body: { step: 60, hours: { 1: [{ start: '09:00', end: '12:00' }, { start: '11:00', end: '13:00' }] } } })).status === 400);
-  const [[booked]] = await db().query("SELECT date FROM sessions WHERE pro_id = 'CW-E-103' AND status = 'confirmed' AND mode = 'online' AND date > ? ORDER BY date LIMIT 1", [today]);
-  check('leave on a date that does not exist: refused', (await call('/api/expert/leave', { cookie: meera, body: { from: '2027-02-30', to: '2027-02-30' } })).status === 400);
-  const lvNo = await call('/api/expert/leave', { cookie: meera, body: { from: booked.date, to: booked.date } });
-  check('leave on a day with a booked session: refused, the sessions listed', lvNo.status === 409 && lvNo.json.conflicts.length > 0 && lvNo.json.conflicts.every((c) => c.date === booked.date));
-  check('leave in the past: refused', (await call('/api/expert/leave', { cookie: meera, body: { from: addDays(today, -3), to: addDays(today, -2) } })).status === 400);
-  const far = addDays(today, 120);
-  check('leave added', (await call('/api/expert/leave', { cookie: meera, body: { from: far, to: addDays(far, 2), reason: 'Family wedding' } })).status === 200);
-  tm = (await call('/api/expert/times', { cookie: meera })).json;
-  check('leave listed', tm.leaves.length === 1 && tm.leaves[0].from === far && tm.leaves[0].reason === 'Family wedding');
-  check('overlapping leave: refused', (await call('/api/expert/leave', { cookie: meera, body: { from: addDays(far, 1) } })).status === 409);
-  check('leave removed; not someone else\'s', (await call('/api/expert/leave/remove', { cookie: meera, body: { id: 999999 } })).status === 404
-    && (await call('/api/expert/leave/remove', { cookie: meera, body: { id: tm.leaves[0].id } })).status === 200 && (await call('/api/expert/times', { cookie: meera })).json.leaves.length === 0);
-  {
-    const [ins] = await db().query("INSERT INTO leaves (pro_id, from_date, to_date, reason, kind) VALUES ('CW-E-103', ?, ?, 'Admin', 'absence')", [far, far]);
-    check("an 'absence' row written by the admin cannot be removed here", (await call('/api/expert/leave/remove', { cookie: meera, body: { id: ins.insertId } })).status === 404);
-    await db().query('DELETE FROM leaves WHERE id = ?', [ins.insertId]);
-  }
+  check('My times has no date overrides (days off are set in the admin dashboard)', !('leaves' in (await call('/api/expert/times', { cookie: meera })).json)
+    && (await call('/api/expert/leave', { cookie: meera, body: { from: addDays(today, 120) } })).status === 404);
 
   // Her Google connected (as if through Connect Google), Google faked.
   const now = Date.now();
@@ -615,7 +600,7 @@ try {
   // --- Sowmya: group only ---
   const sowmya = await signIn('sowmya@example.com');
   const sv = (await call('/api/expert', { cookie: sowmya })).json;
-  check('Sowmya (group only): no 1-to-1 tab, only group clients', JSON.stringify(sv.nav.map((t) => t.key)) === '["overview","group","clients","times"]'
+  check('Sowmya (group only): no 1-to-1 tab, only group clients', JSON.stringify(sv.nav.map((t) => t.key)) === '["overview","group","clients","messages","times"]'
     && JSON.stringify(sv.nav.find((t) => t.key === 'clients').subs.map((s) => s.key)) === '["clients.group"]', JSON.stringify(sv.nav));
 
   // --- the page ---
@@ -624,7 +609,7 @@ try {
   check('server files are not served', (await call('/../server/db.mjs')).status === 404 && (await call('/%2e%2e/.env.local')).status === 404);
   check('app.js served', (await call('/app.js')).status === 200);
 
-  // --- Join-click attendance: the family's own Join link: tap Join, nothing to type ---
+  // --- Join-click attendance: the family's own Join link: Join now marks them present, nothing to type ---
   {
     const n = nowIST(), hm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
     const mins = Number(n.time.slice(0, 2)) * 60 + Number(n.time.slice(3, 5));
@@ -651,15 +636,16 @@ try {
     const att = async (id) => (await db().query('SELECT status, marked_by FROM xd_attendance WHERE session_id = ?', [id]))[0][0] ?? null;
     check('not marked before the tap', await att('CW-S-JN1') === null);
     const ok = await call('/api/join', { body: { t: tok(j1) } });
-    check('tapping Join (nothing to type): sent to the meeting, marked present', ok.status === 200 && ok.json.url === 'https://meet.google.com/abc-defg-hij'
+    check('Join now (nothing to type): sent to the meeting and marked present from the Join link', ok.status === 200 && ok.json.url === 'https://meet.google.com/abc-defg-hij'
       && JSON.stringify(await att('CW-S-JN1')) === '{"status":"present","marked_by":"auto:join"}', JSON.stringify(ok.json));
     check('the click is kept, with the email they registered', JSON.stringify((await db().query("SELECT email, clicks FROM xd_joins WHERE session_id = 'CW-S-JN1'"))[0][0]) === '{"email":"join.family@mail.test","clicks":1}');
     const many = await Promise.all(Array.from({ length: 40 }, () => call('/api/join', { body: { t: tok(j1) } })));
     check('40 taps from one address (families on one mobile network): all go through', many.every((r) => r.status === 200));
     await db().query("UPDATE sessions SET date = ? WHERE id = 'CW-S-JN1'", [addDays(n.date, -1)]);
-    check('the expert cannot change a mark from the Join link', (await call('/api/expert/attendance', { cookie: await signIn('meera@example.com'), body: { sessionId: 'CW-S-JN1', status: 'absent' } })).status === 403);
+    const over = await call('/api/expert/attendance', { cookie: await signIn('meera@example.com'), body: { sessionId: 'CW-S-JN1', status: 'absent' } });
+    check('after the session the expert cannot change a Join now mark', over.status === 403 && /Join link/.test(over.json.error) && (await att('CW-S-JN1')).status === 'present');
     const ne = await call('/api/join', { body: { t: tok(j2) } });
-    check('no email on file: also sent to the meeting and marked present', ne.status === 200 && ne.json.url && (await att('CW-S-JN2'))?.marked_by === 'auto:join');
+    check('no email on file: also sent to the meeting and marked present', ne.status === 200 && ne.json.url && (await att('CW-S-JN2'))?.status === 'present');
     check('before the Join link opens: said so, not marked', (await call(`/api/join/info?t=${encodeURIComponent(tok(j3))}`)).json.state === 'early'
       && (await call('/api/join', { body: { t: tok(j3) } })).status === 400 && await att('CW-S-JN3') === null);
     // The session given to another family: the old family's link stops, the new family gets a new one.
@@ -668,6 +654,57 @@ try {
     const j3b = await urlOf('CW-S-JN3');
     check('a session given to another family: the old Join link stops, a new one is written', (await call(`/api/join/info?t=${encodeURIComponent(tok(j3))}`)).status === 404
       && j3b !== j3 && (await call(`/api/join/info?t=${encodeURIComponent(tok(j3b))}`)).status === 200);
+
+    // A yoga class with no link yet: Neha pastes her Zoom link on today's card and shares it with everyone booked.
+    const addY = (id, cust, date) => db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES (?,?,?,'CW-E-101','prenatal-yoga','Prenatal Yoga Class',?,?,?,'online','confirmed','{"group": true}')`,
+      [id, `BK-${id}`, cust, date, start, end]);
+    await addY('CW-S-YG1', 'CW-C-JN1', n.date); await addY('CW-S-YG2', 'CW-C-JN2', n.date); await addY('CW-S-YG3', 'CW-C-JN1', addDays(n.date, 1));
+    await syncJoinLinks();
+    const y1 = tok(await urlOf('CW-S-YG1')), y2 = tok(await urlOf('CW-S-YG2'));
+    const wait = await call(`/api/join/info?t=${encodeURIComponent(y1)}`);
+    check('Join page before the teacher shares the link: open, not ready, and Join now waits (not marked)', wait.json.state === 'open' && wait.json.ready === false
+      && (await call('/api/join', { body: { t: y1 } })).status === 503 && await att('CW-S-YG1') === null, JSON.stringify(wait.json));
+    const nehaY = await signIn('neha@example.com', 'neha-pass-2'), share = (body, cookie = nehaY) => call('/api/expert/class/link', { cookie, body });
+    const ZOOM = 'https://us05web.zoom.us/j/81234567890?pwd=abc';
+    check('share link: no link, not a web address, or a booking page: refused', (await share({ sessionId: 'CW-S-YG1', meetUrl: '' })).status === 400
+      && (await share({ sessionId: 'CW-S-YG1', meetUrl: 'zoom link' })).status === 400 && (await share({ sessionId: 'CW-S-YG1', meetUrl: 'https://cal.com/neha/yoga' })).status === 400);
+    check('share link: another expert\'s class: not found; tomorrow\'s class: on the day only', (await share({ sessionId: 'CW-S-YG1', meetUrl: ZOOM }, await signIn('sowmya@example.com'))).status === 404
+      && (await share({ sessionId: 'CW-S-YG3', meetUrl: ZOOM })).status === 400);
+    const vY = Number((await db().query("SELECT version FROM customers WHERE id = 'CW-C-JN2'"))[0][0].version);
+    const sh = await share({ sessionId: 'CW-S-YG2', meetUrl: ` ${ZOOM} ` });
+    const dataOf = async (id) => { const d = (await db().query('SELECT data FROM sessions WHERE id = ?', [id]))[0][0].data; return typeof d === 'string' ? JSON.parse(d) : d; };
+    check('share link: saved for everyone booked into the class (not tomorrow\'s), kept as theirs, their app told', sh.status === 200 && sh.json.people === 2
+      && (await dataOf('CW-S-YG1')).meetUrl === ZOOM && (await dataOf('CW-S-YG2')).pasted === true && !(await dataOf('CW-S-YG3')).meetUrl
+      && Number((await db().query("SELECT version FROM customers WHERE id = 'CW-C-JN2'"))[0][0].version) > vY, JSON.stringify(sh.json));
+    const yj = await call('/api/join', { body: { t: y1 } });
+    check('after it is shared: ready, and Join now opens her Zoom and marks them present', (await call(`/api/join/info?t=${encodeURIComponent(y1)}`)).json.ready === true
+      && yj.json.url === ZOOM && (await att('CW-S-YG1'))?.marked_by === 'auto:join' && await att('CW-S-YG2') === null);
+    const yc = (await call('/api/expert', { cookie: nehaY })).json.groupToday.find((c) => c.sessionId?.startsWith('CW-S-YG'));
+    check('today\'s card: link shared, 1 of 2 joined (no names before it ends)', yc?.link.ok && yc.booked === 2 && yc.joined === 1 && !yc.people, JSON.stringify(yc));
+    check('share link: changed again for everyone', (await share({ sessionId: 'CW-S-YG1', meetUrl: 'https://zoom.us/my/neha.yoga' })).json.people === 2
+      && (await dataOf('CW-S-YG2')).meetUrl === 'https://zoom.us/my/neha.yoga');
+  }
+
+  // --- Yoga times stay as the Cradlewell team set them; Neha's weekly hours may not take one away ---
+  {
+    await db().query("UPDATE professionals SET cal_url = NULL WHERE id = 'CW-E-101'");
+    await db().query("UPDATE sessions SET status = 'cancelled' WHERE pro_id = 'CW-E-101' AND date >= ?", [nowIST().date]); // 1-to-1 bookings out of the way
+    const nehaC = await signIn('neha@example.com', 'neha-pass-2');
+    const week = (byDay) => Object.fromEntries(Object.entries(byDay).map(([d, list]) => [d, list.map(([start, end]) => ({ start, end }))]));
+    const saveHours = (hours) => call('/api/expert/times', { cookie: nehaC, body: { step: 60, hours } });
+    const yogaRow = async () => JSON.stringify((await db().query("SELECT group_class FROM custom_services WHERE id = 'prenatal-yoga'"))[0][0].group_class);
+    const before = await yogaRow();
+    // The demo's prenatal yoga: 8:00 and 7:30 pm. Her hours cover both on weekdays.
+    const covering = { 1: [['07:00', '10:00'], ['19:00', '21:00']], 2: [['07:00', '10:00'], ['19:00', '21:00']], 3: [['07:00', '10:00'], ['19:00', '21:00']], 4: [['07:00', '10:00'], ['19:00', '21:00']], 5: [['07:00', '10:00'], ['19:00', '21:00']] };
+    check('weekly hours that keep the yoga times: saved, the yoga times untouched', (await saveHours(week(covering))).status === 200 && await yogaRow() === before
+      && !('classes' in (await call('/api/expert/times', { cookie: nehaC })).json) && (await call('/api/expert/class-times', { cookie: nehaC, body: {} })).status === 404);
+    const away = await saveHours(week({ ...covering, 3: [['07:00', '10:00']] }));
+    check('hours that take a yoga time away: refused, the class named, nothing saved', away.status === 409
+      && /^Your yoga class runs then: Prenatal Yoga at 7:30 pm on Wednesdays\. Keep that time/.test(away.json.error) && await yogaRow() === before
+      && (await call('/api/expert/times', { cookie: nehaC })).json.hours[3].length === 2, JSON.stringify(away.json));
+    check('hours that never covered a yoga time are left alone (Saturday added, Monday evening was never there)',
+      (await saveHours(week({ ...covering, 6: [['10:00', '12:00']] }))).status === 200);
+    await db().query("UPDATE professionals SET cal_url = 'https://cal.com/neha-yoga' WHERE id = 'CW-E-101'");
   }
 
   // --- reminder emails to experts, 10 minutes before an online session ---
@@ -695,6 +732,35 @@ try {
     check('moved to a new time: a new reminder', moved === 1 && outbox.length === n + 1 && /10:30 AM/.test(outbox.at(-1).subject), JSON.stringify({ moved, mails: outbox.slice(n) }));
     await db().query("DELETE FROM xd_access WHERE pro_id = 'CW-E-102'");
     await db().query("DELETE FROM sessions WHERE id IN ('CW-S-RM1','CW-S-RM2','CW-S-RM3')");
+  }
+
+  // --- HashCal experts: My times shows their booking page's weekly times, read only ---
+  {
+    await db().query("UPDATE professionals SET cal_url = 'https://cal.hashboard.in/clinic/30min' WHERE id = 'CW-E-104'");
+    const kavya = await signIn('kavya@example.com');
+    const realFetch5 = globalThis.fetch;
+    let asked = 0, page = 200;
+    globalThis.fetch = async (url, init = {}) => {
+      if (!String(url).startsWith('https://calapi.hashboard.in/')) return realFetch5(url, init);
+      asked += 1;
+      if (String(url) !== 'https://calapi.hashboard.in/api/v1/public/clinic/30min') return new Response('{}', { status: 404 });
+      return new Response(JSON.stringify(page === 200 ? { duration: 30, timezone: 'Asia/Kolkata', blockedDates: [], locationType: 'zoom',
+        availability: [{ dayOfWeek: 2, startTime: '11:00', endTime: '11:30' }, { dayOfWeek: 2, startTime: '11:30', endTime: '12:00' }, { dayOfWeek: 3, startTime: '11:00', endTime: '11:30' }] } : {}), { status: page });
+    };
+    try {
+      const t = (await call('/api/expert/times', { cookie: kavya })).json;
+      check('HashCal: My times shows the weekly times, read only', t?.provider === 'hashcal' && t.editable === false && t.length === 30
+        && JSON.stringify(t.hours[2]) === '[{"start":"11:00","end":"12:00"}]' && JSON.stringify(t.hours[3]) === '[{"start":"11:00","end":"11:30"}]' && t.hours[1].length === 0, JSON.stringify(t));
+      check('HashCal: opened again soon, not asked again', (await call('/api/expert/times', { cookie: kavya })).status === 200 && asked === 1);
+      const ox = (await call('/api/owner/experts', { cookie: await signIn('owner@example.com') })).json;
+      const kx = (ox?.experts ?? ox ?? []).find?.((e) => e.id === 'CW-E-104');
+      check("HashCal: the owner's Meeting column says Zoom, from HashCal (no session link yet)", kx?.app === 'Zoom' && kx.appFrom === 'HashCal', JSON.stringify(kx && { app: kx.app, appFrom: kx.appFrom }));
+      check('HashCal: saving here is refused (changed in HashCal)', (await call('/api/expert/times', { cookie: kavya, body: { hours: {}, overrides: [] } })).status === 400);
+      await db().query("UPDATE professionals SET cal_url = 'https://cal.hashboard.in/clinic/gone' WHERE id = 'CW-E-104'");
+      const g = (await call('/api/expert/times', { cookie: await signIn('kavya@example.com') })).json;
+      check('HashCal: a page that is not there says so', /no booking page/.test(g?.error ?? ''), JSON.stringify(g));
+    } finally { globalThis.fetch = realFetch5; }
+    await db().query("UPDATE professionals SET cal_url = 'https://cal.com/kavya-wellness' WHERE id = 'CW-E-104'");
   }
 
   // --- browser notifications to experts, 10 minutes before an online session (server/push.mjs) ---
@@ -804,6 +870,63 @@ try {
     check('blocked: the browsers getting her reminders stop', (await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-105', enabled: false } })).status === 200 && await subs() === 0);
     await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-105', enabled: true } });
     setIdentityOn(false);
+  }
+
+  // --- Messages: chat with today's clients (the Cradlewell app's chat table) ---
+  {
+    const kav = await signIn('kavya@example.com');
+    const { date: td, time: tt } = nowIST();
+    const [[mine]] = await db().query("SELECT customer_id AS id FROM sessions WHERE pro_id = 'CW-E-104' AND status <> 'cancelled' AND (date > ? OR (date = ? AND end > ?)) ORDER BY date LIMIT 1", [td, td, tt]);
+    const [[other]] = await db().query("SELECT id FROM customers WHERE id NOT IN (SELECT customer_id FROM sessions WHERE pro_id = 'CW-E-104')");
+    let l = await call('/api/expert/messages', { cookie: kav });
+    check('Messages: a client with no session today is not listed', l.status === 200 && l.json.on && !l.json.clients.some((c) => c.id === mine.id), JSON.stringify(l.json).slice(0, 200));
+    await db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES ('CW-S-MSG1','BK-MSG1',?,'CW-E-104','lactation','Lactation Consultation',?,'23:30','23:59','online','confirmed','{}')`, [mine.id, td]);
+    l = await call('/api/expert/messages', { cookie: kav });
+    check('Messages: the list has Kavya\'s clients with a session today, with its time', l.status === 200 && l.json.on && l.json.clients.some((c) => c.id === mine.id && c.next?.date === td && c.next.start === '23:30' && c.unread === 0), JSON.stringify(l.json).slice(0, 200));
+    check('Messages: no one without a session with her', !l.json.clients.some((c) => c.id === other.id));
+    check('Messages: signed out refused', (await call('/api/expert/messages')).status === 401);
+    const s1 = await call('/api/expert/messages/send', { cookie: kav, body: { customerId: mine.id, text: '  Hello, how is the baby?  ' } });
+    check('Messages: sending to a client works (trimmed, status sent)', s1.status === 200 && s1.json.message.text === 'Hello, how is the baby?' && s1.json.message.status === 'sent');
+    check('Messages: empty refused', (await call('/api/expert/messages/send', { cookie: kav, body: { customerId: mine.id, text: '   ' } })).status === 400);
+    check('Messages: over 1000 characters refused', (await call('/api/expert/messages/send', { cookie: kav, body: { customerId: mine.id, text: 'x'.repeat(1001) } })).status === 400);
+    check('Messages: not her client refused (send and read)', (await call('/api/expert/messages/send', { cookie: kav, body: { customerId: other.id, text: 'hi' } })).status === 404
+      && (await call(`/api/expert/messages/thread?c=${other.id}`, { cookie: kav })).status === 404);
+    const [[row]] = await db().query('SELECT sender, nurse_id FROM chat_messages WHERE id = ?', [s1.json.message.id]);
+    check('Messages: saved in the Cradlewell chat as from the expert', row?.sender === 'expert' && row?.nurse_id === 'CW-E-104');
+    // The family answers (as the Cradlewell app would).
+    await db().query("INSERT INTO chat_messages (customer_id, nurse_id, sender, body, at_ms) VALUES (?, 'CW-E-104', 'family', 'She is feeding well, thank you', ?)", [mine.id, Date.now()]);
+    check('Messages: the menu count shows the unread answer', (await call('/api/expert', { cookie: kav })).json.unreadMessages === 1);
+    l = await call('/api/expert/messages', { cookie: kav });
+    const c = l.json.clients[0];
+    check('Messages: the newest chat comes first, with its last message and unread count', c.id === mine.id && c.unread === 1 && c.last.text === 'She is feeding well, thank you' && !c.last.mine);
+    const [[d]] = await db().query("SELECT delivered_ms, read_ms FROM chat_messages WHERE sender = 'family' AND customer_id = ?", [mine.id]);
+    check('Messages: opening the list marks it delivered, not read', d.delivered_ms != null && d.read_ms == null);
+    const th = await call(`/api/expert/messages/thread?c=${mine.id}`, { cookie: kav });
+    check('Messages: the chat, oldest first, mine marked', th.status === 200 && th.json.messages.length === 2 && th.json.messages[0].mine && !th.json.messages[1].mine);
+    check('Messages: reading it clears the unread count', (await call('/api/expert', { cookie: kav })).json.unreadMessages === 0);
+    // Files: a photo, a PDF; anything else, too big or not her client refused; only her chats' files open.
+    const up = (cust, name, bytes, type = 'application/octet-stream') => fetch(`${base}/api/expert/messages/file?c=${cust}&name=${encodeURIComponent(name)}`,
+      { method: 'POST', headers: { 'Content-Type': type, Cookie: kav }, body: bytes }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(100)]);
+    const pic = await up(mine.id, 'scan.png', PNG);
+    check('Messages: a photo is sent, with its type from its bytes', pic.status === 200 && pic.json.message.file?.type === 'image/png' && pic.json.message.file.size === PNG.length, JSON.stringify(pic.json));
+    const pdf = await up(mine.id, 'diet plan.pdf', Buffer.from('%PDF-1.4 test'));
+    check('Messages: a PDF is sent', pdf.status === 200 && pdf.json.message.file?.type === 'application/pdf');
+    check('Messages: a web page named .png refused', (await up(mine.id, 'x.png', Buffer.from('<html><script>alert(1)</script>'))).status === 400);
+    check('Messages: a file sent as JSON or text refused', (await up(mine.id, 'a.png', PNG, 'text/plain')).status === 415);
+    check('Messages: over 10 MB refused', [400, 413].includes((await up(mine.id, 'big.pdf', Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(10 * 1024 * 1024)]))).status));
+    check('Messages: a file to someone not her client refused', (await up(other.id, 'scan.png', PNG)).status === 404);
+    const got = await fetch(`${base}${pic.json.message.file.url}`, { headers: { Cookie: kav } });
+    const gotBytes = Buffer.from(await got.arrayBuffer());
+    check('Messages: her file opens, sandboxed, the same bytes', got.status === 200 && got.headers.get('content-type') === 'image/png' && /sandbox/.test(got.headers.get('content-security-policy')) && got.headers.get('x-content-type-options') === 'nosniff' && gotBytes.equals(PNG));
+    const pdfGet = await fetch(`${base}${pdf.json.message.file.url}`, { headers: { Cookie: kav } });
+    check('Messages: a PDF opens in the browser', /^inline/.test(pdfGet.headers.get('content-disposition')));
+    const th2 = await call(`/api/expert/messages/thread?c=${mine.id}`, { cookie: kav });
+    check('Messages: files show in the chat with their name and link', th2.json.messages.some((m) => m.file?.name === 'diet plan.pdf' && m.text === 'diet plan.pdf'));
+    const neh = await signIn('meera@example.com');
+    check('Messages: another expert cannot open her file', (await fetch(`${base}${pic.json.message.file.url}`, { headers: { Cookie: neh } })).status === 404);
+    const nt = await call(`/api/expert/messages/thread?c=${mine.id}`, { cookie: neh });
+    check('Messages: another expert does not see Kavya\'s chat', nt.status === 404 || (nt.status === 200 && !nt.json.messages.length), `${nt.status} ${nt.text.slice(0, 120)}`);
   }
 
   // --- too many wrong passwords for one email: it waits, even for the right one ---
