@@ -56,14 +56,17 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .h2 { font-size: 16px; font-weight: 600; }
 .chip { display: inline-flex; align-items: center; min-height: 24px; font-size: 12px; font-weight: 500; padding: 0 8px; border-radius: 6px; white-space: nowrap; background: var(--raised); color: var(--text-2); }
 .t .m-in { display: none; }
-.tel { white-space: nowrap; color: var(--text-2); text-decoration: none; font-variant-numeric: tabular-nums; }
+/* The message button next to a 1-to-1 client's name: opens the chat with them. */
+.namemsg { display: inline-flex; align-items: center; gap: 8px; }
+.msgbtn { display: inline-grid; place-items: center; width: 32px; height: 32px; flex: none; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--accent); cursor: pointer; transition: background-color .15s var(--ease), border-color .15s var(--ease); }
+.msgbtn:hover { background: var(--accent-soft); border-color: var(--accent); }
+.msgbtn:active { transform: scale(.96); }
 .fields1 { display: grid; grid-template-columns: minmax(140px, 1.4fr) minmax(80px, .6fr) max-content; align-items: start; gap: 12px 24px; }
 .fields1 .btn, .fields1 .btn2 { min-height: 36px; padding: 0 12px; font-size: 14px; }
 @media (max-width: 1180px) { .fields1 { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 12px 24px; } .fields1 > .field:last-child { grid-column: 1 / -1; } }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .flabel { font-size: 12px; color: var(--muted); }
 .fvalue { font-size: 15px; color: var(--text); }
-.tel:hover { color: var(--accent-dark); text-decoration: underline; }
 .stats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 6px; font-size: 14px; color: var(--text-2); }
 .stats b { font-size: 16px; color: var(--text); font-variant-numeric: tabular-nums; }
 .stats .came, .stats .came b { color: var(--green); } .stats .miss, .stats .miss b { color: var(--red-ink); }
@@ -380,7 +383,6 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 .wkpad { padding: 16px 24px; }
 .wkrow { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto; gap: 8px 16px; align-items: start; padding: 14px 24px; border-bottom: 1px solid var(--line); }
 .wkrow:last-child { border-bottom: 0; }
-.wkrow.ov { display: flex; align-items: center; }
 .wkrow > .switch { min-height: 40px; }
 .wkday { font-weight: 500; }
 .wkranges { display: flex; flex-direction: column; gap: 8px; }

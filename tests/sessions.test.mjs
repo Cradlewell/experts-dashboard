@@ -33,6 +33,7 @@ test('meeting links: real Zoom and Meet links work; Cal.com booking pages and th
   assert.equal(meetingLink('https://meet.google.com/abc-defg-hij').ok, true);
   assert.equal(meetingLink('https://meet.google.com/').ok, false);
   assert.equal(meetingLink('https://app.cal.com/booking/xyz').ok, false);
+  assert.deepEqual(meetingLink('https://app.cal.com/video/82YVZPoysWnav7f2YPUXnp'), { url: 'https://app.cal.com/video/82YVZPoysWnav7f2YPUXnp', app: 'Cal Video', ok: true });
   assert.equal(meetingLink('javascript:alert(1)').ok, false);
   assert.equal(meetingLink('http://zoom.us/j/1').ok, false);
 });

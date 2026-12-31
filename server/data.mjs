@@ -1,6 +1,6 @@
 // What the dashboard reads and writes. Every expert function takes the signed-in expert and only touches their own
-// sessions. Every expert can do everything on their own dashboard: mark attendance, and change,
-// cancel or add their own sessions (written to the app's sessions table, and noted in xd_changes for the owner).
+// sessions. Every expert can change, cancel or add their own sessions on their own dashboard (written to the app's
+// sessions table, and noted in xd_changes for the owner). Attendance fills itself in (server/join.mjs, server/autoatt.mjs).
 import { db } from './db.mjs';
 import { nowIST, addDays, hasEnded, toMin, canChange, CHANGE_BEFORE, isDate } from '../lib/time.mjs';
 import { fail, json } from '../lib/util.mjs';
@@ -93,35 +93,19 @@ async function ownSession(me, sessionId, q = db()) {
   return { ...s, data, kind: data.group === true ? 'group' : 'one' };
 }
 
-// Mark someone present or absent, once: a mark is final (the expert's own too, as well as one filled in from Zoom,
-// Google Meet or the Join link). Only after the session has ended.
-export async function markAttendance(me, sessionId, status, now = nowIST()) {
-  if (!['present', 'absent'].includes(status)) throw fail(400, 'Choose present or absent.');
-  const s = await ownSession(me, sessionId);
-  if (!(s.status === 'completed' || hasEnded(s.date, s.end, now))) throw fail(400, 'You can mark attendance once the session has ended.');
-  const markOf = async () => (await db().query('SELECT status, marked_by FROM xd_attendance WHERE session_id = ?', [s.id]))[0][0];
-  const cur = await markOf();
-  if (cur) throw markedError(cur);
-  // INSERT IGNORE: a mark saved a moment ago (another tab, Zoom, Google Meet) stays as it is.
-  const [r] = await db().query(`INSERT IGNORE INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?,?,?,?,?,?)`,
-    [s.id, me.id, s.customer_id, status, me.email, Date.now()]);
-  if (!r.affectedRows) throw markedError(await markOf());
-}
-const markedError = (m) => fail(403, m.marked_by === 'auto:join' ? 'They joined from their Join link in the app, so it cannot be changed.'
-  : m.marked_by.startsWith('auto:') ? `This was marked from ${m.marked_by === 'auto:zoom' ? 'Zoom' : 'Google Meet'}, so it cannot be changed.`
-  : `Already marked ${m.status}. A mark cannot be changed.`);
-
 // --- changing, cancelling and adding sessions -------------------------------------------------------------
 // These write to the Cradlewell app's sessions table. Cancelling sets status 'cancelled', the way the app does; no row
 // is ever deleted. Each change is also noted in xd_changes, so the owner can tell the client and update Cal.com.
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
-// The new date and time of a session: real, the end after the start, and at least an hour from now (never in the past).
-function checkWhen(date, start, end, now) {
+// The new date and start of a session: real, and at least an hour from now (never in the past).
+function checkWhen(date, start, now) {
   if (!isDate(date)) throw fail(400, 'Choose a date.');
-  if (!TIME.test(start ?? '') || !TIME.test(end ?? '')) throw fail(400, 'Choose a start and an end time.');
-  if (toMin(end) <= toMin(start)) throw fail(400, 'The end time must be after the start time.');
+  if (!TIME.test(start ?? '')) throw fail(400, 'Choose a start time.');
   if (!canChange(date, start, now)) throw fail(400, `Choose a time at least ${CHANGE_BEFORE / 60} hour from now.`);
 }
+// The end for a new start: the session keeps its own length. null when it would run past midnight.
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const endFor = (s, start) => { const m = toMin(start) + Math.max(toMin(s.end) - toMin(s.start), 15); return m < 24 * 60 ? hhmm(m) : null; };
 function checkLink(url) {
   const u = String(url ?? '').trim();
   if (!u) return '';
@@ -167,21 +151,20 @@ async function note(q, me, action, rows, before, after) {
       JSON.stringify(rows.map((r) => r.id)), before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, me.email, Date.now()]);
 }
 
-// Move a session (or a whole group class) to another date or time, or change its meeting link. Only until an hour
-// before it starts.
-export async function changeSession(me, { sessionId, whole, date, start, end, meetUrl }, now = nowIST()) {
-  checkWhen(date, start, end, now);
-  const link = checkLink(meetUrl);
+// Move a session (or a whole group class) to another date or start time. Only until an hour before it starts. The
+// expert picks only the date and start: the end follows from the session's own length, and the meeting link stays as
+// it is (an end or link sent along is ignored).
+export async function changeSession(me, { sessionId, whole, date, start }, now = nowIST()) {
+  checkWhen(date, start, now);
   return inTx(async (q) => {
     const rows = await targets(me, sessionId, whole, q);
     if (!canChange(rows[0].date, rows[0].start, now)) throw fail(400, `A session can be changed only until ${CHANGE_BEFORE / 60} hour before it starts.`);
-    const before = slot(rows[0]), after = { date, start, end, meetUrl: link };
+    const end = endFor(rows[0], start);
+    if (!end) throw fail(400, 'Choose an earlier start, so it ends the same day.');
+    const before = slot(rows[0]), after = { ...before, date, start, end };
     if (JSON.stringify(before) === JSON.stringify(after)) return { people: rows.length, same: true };
     for (const r of rows) {
-      // A link the expert typed (not the one the dashboard made) is theirs: xdLink off, so it is never replaced.
-      await q.query(`UPDATE sessions SET date = ?, start = ?, end = ?, data = JSON_SET(data, '$.meetUrl', ?,
-        '$.xdLink', IF(JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) <=> ?, COALESCE(JSON_EXTRACT(data, '$.xdLink'), CAST('false' AS JSON)), CAST('false' AS JSON)))
-        WHERE id = ? AND pro_id = ?`, [date, start, end, link, link, r.id, me.id]);
+      await q.query('UPDATE sessions SET date = ?, start = ?, end = ? WHERE id = ? AND pro_id = ?', [date, start, end, r.id, me.id]);
     }
     await note(q, me, 'change', rows, before, after);
     return { people: rows.length };

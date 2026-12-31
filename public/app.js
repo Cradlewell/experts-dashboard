@@ -288,6 +288,7 @@ const Tog = ({ open, label, shut = 'Hide', button, ...rest }) => {
 };
 const ICONS = {
   clip: html`<path d="m21.4 11.1-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8" />`,
+  msg: html`<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z" />`,
   doc: html`<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h6" />`,
   lock: html`<rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /><path d="M12 15v2" />`,
   out: html`<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 17l-5-5 5-5" /><path d="M5 12h11" />`,
@@ -451,7 +452,7 @@ function Expert({ me, signOut }) {
   else if (page === 'one.completed') body = html`<${OnesDone} list=${list} today=${today} reload=${reload} reset=${reset} empty=${on ? noneThen('1-to-1 sessions') : ''} />`;
   else if (page === 'clients.group') body = html`<${Clients} key=${page} list=${data.clientsGroup} today=${today} reload=${reload} what="group classes" tabs=${html`<${SubTabs} tab=${tab} page=${page} go=${go} />`} />`;
   else if (page === 'times') body = html`<${Times} />`;
-  else if (page === 'messages') body = html`<${Messages} reloadCount=${reload} />`;
+  else if (page === 'messages') body = html`<${Messages} key=${sub ?? ''} pick=${sub} reloadCount=${reload} />`;
   else if (page === 'clients.one') body = html`<${Clients} key=${page} list=${data.clientsOne} today=${today} reload=${reload} what="1-to-1 sessions" tabs=${html`<${SubTabs} tab=${tab} page=${page} go=${go} />`} />`;
   return shell(html`
     <${SoonBar} sessions=${data.overview?.sessions} />
@@ -768,12 +769,15 @@ const weekCard = (rows, sub) => html`<section class="card wk" aria-labelledby="w
 // The list is read again every 15 seconds and the open chat every 4, so the family's answers show without reloading.
 const hhmm = (ms) => new Date(ms).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }).toUpperCase();
 const istDay = (ms) => new Date(ms + 330 * 60e3).toISOString().slice(0, 10);
-function Messages({ reloadCount }) {
+// pick: a client opened from the message button on one of their sessions (#messages/<client id>): opened at once, and
+// listed even when their session is another day.
+function Messages({ reloadCount, pick }) {
   const [list, setList] = useState(null);
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
-  const [open, setOpen] = useState(null); // the client picked
-  const loadList = useCallback(() => api('/api/expert/messages').then((d) => { setList(d); setErr(''); }, (x) => setErr(x.message)), []);
+  const [open, setOpen] = useState(pick || null); // the client picked
+  const loadList = useCallback(() => api(`/api/expert/messages${pick ? `?c=${encodeURIComponent(pick)}` : ''}`)
+    .then((d) => { setList(d); setErr(''); }, (x) => setErr(x.message)), []);
   useEffect(() => {
     loadList();
     const t = setInterval(() => { if (document.visibilityState === 'visible') loadList(); }, 15e3);
@@ -874,7 +878,7 @@ function Chat({ c, back, onRead }) {
     <header class="mhead">
       <button class="ib mback" aria-label="Back to clients" onClick=${back}>‹</button>
       <span class="av">${initials(c.name)}</span>
-      <div class="grow"><b>${c.name}</b>${c.next && html`<span class="muted">Session today · ${fmtTime(c.next.start)}</span>`}</div>
+      <div class="grow"><b>${c.name}</b>${c.next && html`<span class="muted">${c.next.date === istDay(Date.now()) ? 'Session today' : `Next session ${shortDate(c.next.date)}`} · ${fmtTime(c.next.start)}</span>`}</div>
     </header>
     <div class="mbody" aria-live="polite">
       ${err && html`<p class="err" role="alert">${err}</p>`}
@@ -987,7 +991,7 @@ const counts = (c) => `${c.present} came · ${c.absent} absent`;
 const APPS = { zoom: 'Zoom', meet: 'Google Meet' };
 
 // A group class on Today. Before it ends: how many booked and the meeting link. Once it has ended (Today
-// only): the counts, and a button that opens everyone who booked, to mark present or absent.
+// only): the counts, and a button that opens everyone who booked, with who came.
 function ClassList({ list, today, reload, empty }) {
   const [isOpen_, toggle] = useOpen();
   const [editing, flipEdit] = useOpen();
@@ -1001,13 +1005,12 @@ function ClassList({ list, today, reload, empty }) {
         ${c.sessionId && html`<button class="btn2" ...${lockedChange(c, editing(c.key))} aria-expanded=${editing(c.key)} onClick=${() => flipEdit(c.key)}>${editing(c.key) ? 'Close' : 'Reschedule'}</button>`}</div></div>
       ${c.date === today && c.sessionId && html`<${ShareLink} key=${c.key} c=${c} booked=${booked} reload=${reload} />`}
       ${editing(c.key) && html`<${SessionEdit} x=${c} sessionId=${c.sessionId} whole people=${booked} what="class" reload=${reload} onClose=${() => flipEdit(c.key)} />`}</div></div>`;
-    const isOpen = isOpen_(c.key), toMark = c.counts.unmarked > 0;
+    const isOpen = isOpen_(c.key);
     return html`<section class="card item timed" aria-label=${`${c.title}, ${when(c, today)}`}><${Slot} x=${c} today=${today} /><div class="body stack">
       <div class="row"><div class="grow"><b>${c.title}</b><div class="stats"><span class="chip grey">Ended</span>
           <span><b>${booked}</b> booked</span><span class="came"><b>${c.counts.present}</b> present</span>
           <span class="miss"><b>${c.counts.absent}</b> absent</span></div></div>
-        ${toMark && html`<span class="chip red">${plural(c.counts.unmarked, 'person', 'people')} to mark</span>`}
-        <button class=${toMark && !isOpen ? 'btn' : 'btn2'} aria-expanded=${isOpen} onClick=${() => toggle(c.key)}>${isOpen ? 'Hide' : toMark ? 'Mark attendance' : 'See who came'}</button></div>
+        <button class="btn2" aria-expanded=${isOpen} onClick=${() => toggle(c.key)}>${isOpen ? 'Hide' : 'See who came'}</button></div>
       ${isOpen && html`<${People} people=${c.people} reload=${reload} simple />`}
     </div></section>`;
   })}</div>`;
@@ -1051,6 +1054,10 @@ function ShareLink({ c, booked, reload }) {
   </form>`;
 }
 
+// The message button next to a 1-to-1 client's name (Today, Upcoming): opens the chat with them on the Messages tab.
+const MsgBtn = ({ x }) => x.clientId && html`<button class="msgbtn" aria-label=${`Message ${x.client}`} title=${`Message ${x.client}`}
+  onClick=${() => { location.hash = `messages/${x.clientId}`; }}><${Ico} d=${ICONS.msg} /></button>`;
+
 function OneList({ list, today, reload, empty }) {
   const [editing, flipEdit] = useOpen();
   if (!list?.length) return html`<p class="empty">${empty}</p>`;
@@ -1059,7 +1066,7 @@ function OneList({ list, today, reload, empty }) {
   const field = (label, value) => html`<div class="field"><span class="flabel">${label}</span><span class="fvalue">${value}</span></div>`;
   return html`<div class="stack">${list.map((s) => html`<div class="card item timed"><${Slot} x=${s} today=${today} /><div class="body stack">
     <div class="fields1">
-      ${field('Name', html`<b>${s.client}</b>`)}
+      ${field('Name', html`<span class="namemsg"><b>${s.client}</b><${MsgBtn} x=${s} /></span>`)}
       ${field('Session', sessNo(s))}
       ${s.ended
         ? field('Came?', html`<${Attendance} p=${{ sessionId: s.id, name: s.client, att: s.att, attBy: s.attBy }} reload=${reload} simple />`)
@@ -1084,7 +1091,7 @@ function Upcoming({ kind, list, today, reload, reset, empty }) {
         <${DateTime} x=${x} date=${html`<b>${fmtDate(x.date)}</b>`} />
         ${group
           ? html`<td><b>${x.title}</b><span class="hint m-only">${plural(booked, 'person', 'people')} booked</span></td><td class="num d-only">${booked}</td>`
-          : html`<td class="nw"><b>${x.client}</b></td><${SessCell} x=${x} />`}
+          : html`<td class="nw"><span class="namemsg"><b>${x.client}</b><${MsgBtn} x=${x} /></span></td><${SessCell} x=${x} />`}
         <td class=${group ? 'gapl' : ''}><${LinkSmall} link=${x.link} /></td>
         <td class="nw end"><${Tog} button open=${on} label="Reschedule" shut="Close" ...${lockedChange(x, on)} onClick=${() => flipEdit(k)} /></td>
       </tr>
@@ -1093,11 +1100,14 @@ function Upcoming({ kind, list, today, reload, reset, empty }) {
     })}</tbody></table></div>${pager.bar}`;
 }
 
-// Change a session's date, time or meeting link. whole: a group class, for everyone booked into it. It is closed
-// with the button that opened it (Change / Close).
+// Move a session to another date or start time. whole: a group class, for everyone booked into it. The end follows
+// from the session's own length (the server works it out too) and the meeting link stays. It is closed with the
+// button that opened it (Reschedule / Close).
 // The change goes into the Cradlewell app; the owner sees it on their Changes page.
 function SessionEdit({ x, sessionId, whole = false, people = 1, what, reload, onClose }) {
-  const [f, setF] = useState({ date: x.date, start: x.start, end: x.end, meetUrl: x.meetUrl ?? '' });
+  const [f, setF] = useState({ date: x.date, start: x.start });
+  const mins = Math.max(toM(x.end) - toM(x.start), 15), endM = f.start ? toM(f.start) + mins : 0;
+  const ends = !f.start ? '' : endM >= 24 * 60 ? 'Too late: it would end after midnight.' : `Ends at ${fmtTime(toT(endM))} (${mins} min).`;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -1113,20 +1123,16 @@ function SessionEdit({ x, sessionId, whole = false, people = 1, what, reload, on
   };
   return html`<form class="edit stack" onSubmit=${save}>
       ${forAll && html`<p class="muted">What you change here is for all ${people} people booked into this class.</p>`}
-      <${WhenFields} f=${f} set=${set}><button class="btn" disabled=${busy}>${busy ? 'Saving…' : 'Save changes'}</button></${WhenFields}>
+      <div class="fields">
+        <label class="lab">Date<input class="in" type="date" required value=${f.date} onInput=${set('date')} /></label>
+        <label class="lab">Starts<input class="in" type="time" required value=${f.start} onInput=${set('start')} /></label>
+        <button class="btn" disabled=${busy}>${busy ? 'Saving…' : 'Save changes'}</button>
+      </div>
+      ${ends && html`<p class="muted small">${ends}</p>`}
       ${err && html`<p class="err" role="alert">${err}</p>`}
     </form>`;
 }
 
-// Date, start, end and meeting link, for changing a session.
-// children: a button at the end of the same line (Save changes).
-const WhenFields = ({ f, set, linkHint, children }) => html`<div class="fields">
-  <label class="lab">Date<input class="in" type="date" required value=${f.date} onInput=${set('date')} /></label>
-  <label class="lab">Starts<input class="in" type="time" required value=${f.start} onInput=${set('start')} /></label>
-  <label class="lab">Ends<input class="in" type="time" required value=${f.end} onInput=${set('end')} /></label>
-  <label class="lab grow">Meeting link${linkHint && html`<span class="muted small">${linkHint}</span>`}<input class="in" type="url" placeholder="https://zoom.us/j/…" value=${f.meetUrl} onInput=${set('meetUrl')} /></label>
-  ${children}
-</div>`;
 
 // A meeting link in a table row: open it, or say there is none.
 function LinkSmall({ link }) {
@@ -1137,26 +1143,13 @@ function LinkSmall({ link }) {
     ${link?.url && html`<a class="btn2 sm" href=${link.url} target="_blank" rel="noopener noreferrer">Open booking</a>`}</div>`;
 }
 
-// Present / absent for one person.
-function Attendance({ p, reload }) {
-  const [busy, setBusy] = useState(false);
-  const mark = async (status) => {
-    if (p.att === status) return;
-    setBusy(true);
-    try { await api('/api/expert/attendance', { sessionId: p.sessionId, status }); toast(`${p.name} marked ${status}`); await reload(); } catch (x) { toast(x.message, true); }
-    setBusy(false);
-  };
-  // A mark is final: the expert marks once, and one filled in from Zoom, Google Meet or the Join link is never theirs to change.
-  const locked = !!p.att, lockNote = !locked ? '' : !p.attBy ? 'Marked. It cannot be changed.'
-    : p.attBy === 'join' ? 'Joined from the app. It cannot be changed.' : `Marked from ${APPS[p.attBy] ?? p.attBy}. It cannot be changed.`;
-  return html`<div class="stack">
-    <div class="row">
-      <div class="seg" role="group" aria-label=${`Attendance for ${p.name}`}>
-        <button class=${p.att === 'present' ? 'in-on' : ''} aria-pressed=${p.att === 'present'} disabled=${busy || locked} title=${locked ? lockNote : ''} onClick=${() => mark('present')}>Present</button>
-        <button class=${p.att === 'absent' ? 'out-on' : ''} aria-pressed=${p.att === 'absent'} disabled=${busy || locked} title=${locked ? lockNote : ''} onClick=${() => mark('absent')}>Absent</button>
-      </div>
-      ${!p.att && html`<span class="muted">Not marked</span>`}
-    </div>
+// Present / absent for one person, as it was filled in: Join now in the app (present), nobody joined (absent, once
+// it ended), Zoom or Google Meet. Experts do not mark it. Older marks an expert made show as they are.
+const ATT_FROM = { join: 'Joined from the app', nojoin: "Didn't join", zoom: 'From Zoom', meet: 'From Google Meet' };
+function Attendance({ p }) {
+  return html`<div class="row">
+    ${p.att === 'present' ? html`<span class="chip green">Present</span>` : p.att === 'absent' ? html`<span class="chip red">Absent</span>` : html`<span class="chip grey">Not marked</span>`}
+    ${p.att && ATT_FROM[p.attBy] && html`<span class="muted small">${ATT_FROM[p.attBy]}</span>`}
   </div>`;
 }
 
@@ -1286,7 +1279,7 @@ function Clients({ list, today, reload, what, tabs }) {
       })}</tbody></table></div>`}</div>`;
 }
 
-// One client's sessions: first the ones that ended (newest first) with whether they came, to mark or change; then
+// One client's sessions: first the ones that ended (newest first) with whether they came; then
 // what is still to come.
 function ClientSessions({ c, today, reload, group }) {
   const [editing, flipEdit] = useOpen();

@@ -1,6 +1,6 @@
 // Attendance filled in from Zoom and Google Meet. A while after a class or session ends, the server asks Zoom or
 // Google who joined the meeting, matches them to the people booked (lib/autoatt.mjs), and marks them present or
-// absent. It never changes a mark someone already made.
+// absent. It never changes a mark someone already made (only the absent put in when nobody pressed Join now).
 //
 // Whose Zoom or Google account it reads, first match wins:
 //   1. The expert's own, when they connected it on their Overview ("Connect Zoom" / "Connect Google", server/connect.mjs).
@@ -158,7 +158,7 @@ async function due(now, on) {
   const today = nowIST(new Date(now)).date;
   const [rows] = await db().query(
     `SELECT s.id, s.customer_id, s.pro_id, s.service_id, s.date, s.start, s.end, s.data, c.name AS client, c.email AS client_email,
-       p.name AS pro_name, p.email AS pro_email, a.status AS att
+       p.name AS pro_name, p.email AS pro_email, IF(a.marked_by = 'auto:nojoin', NULL, a.status) AS att
      FROM sessions s LEFT JOIN customers c ON c.id = s.customer_id LEFT JOIN professionals p ON p.id = s.pro_id
        LEFT JOIN xd_attendance a ON a.session_id = s.id
      WHERE s.status <> 'cancelled' AND s.date BETWEEN ? AND ?`, [addDays(today, -daysBack()), today]);
@@ -197,6 +197,15 @@ async function tokenOf(m, own) {
   return googleToken(env('GOOGLE_SERVICE_ACCOUNT_FILE') ? env('GOOGLE_MEET_AS') || m.host.email : '');
 }
 
+// A mark someone already made is never changed; only the absent put in when nobody pressed Join now (auto:nojoin).
+// marked_by last: MySQL sets them in order, so the two before it still see the old one.
+export async function autoMark(sessionId, proId, customerId, status, app) {
+  await db().query(`INSERT INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?,?,?,?,?,?)
+    ON DUPLICATE KEY UPDATE status = IF(marked_by = 'auto:nojoin', VALUES(status), status),
+      marked_at = IF(marked_by = 'auto:nojoin', VALUES(marked_at), marked_at), marked_by = IF(marked_by = 'auto:nojoin', VALUES(marked_by), marked_by)`,
+    [sessionId, proId, customerId, status, `auto:${app}`, Date.now()]);
+}
+
 async function checkOne(m, own) {
   const tries = (m.prev?.tries ?? 0) + 1;
   const length = Math.round((m.to - m.from) / 60e3) - 60; // from is an hour before the start
@@ -215,11 +224,7 @@ async function checkOne(m, own) {
   const r = matchPeople(m.booked, joined, { minMinutes: minutesNeeded(length), host: m.host });
   const by = new Map(m.booked.map((b) => [b.sessionId, b]));
   const marks = [...r.present.map((id) => [id, 'present']), ...r.absent.map((id) => [id, 'absent'])];
-  for (const [id, status] of marks) {
-    // INSERT IGNORE: a mark someone already made is never changed.
-    await db().query(`INSERT IGNORE INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?,?,?,?,?,?)`,
-      [id, m.proId, by.get(id).customerId, status, `auto:${m.meeting.app}`, Date.now()]);
-  }
+  for (const [id, status] of marks) await autoMark(id, m.proId, by.get(id).customerId, status, m.meeting.app);
   await save(m, 'done', tries, r.joined);
 }
 

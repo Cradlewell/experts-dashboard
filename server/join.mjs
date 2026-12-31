@@ -2,14 +2,15 @@
 // app (the session belongs to them, with the email they registered). The Join page (public/join.html) waits for the
 // meeting link (a yoga teacher shares it a few minutes before the class), asks for the camera and microphone, then
 // Join now keeps the click in xd_joins, marks them present (auto:join, which nobody changes) and sends them on to
-// the meeting. Those who never press it are marked from Zoom or Google Meet (server/autoatt.mjs), or by the expert.
+// the meeting. Those who never press it are marked absent when it ends (markNoShows), and Zoom or Google Meet, when
+// connected, put in who really came (server/autoatt.mjs). Experts do not mark attendance.
 // Every minute the Join link of each coming online session is written into it ($.joinUrl), where the Cradlewell app
 // reads it for its Join button.
 import { db } from './db.mjs';
 import { env } from './env.mjs';
 import { nowIST, addDays } from '../lib/time.mjs';
 import { meetingLink } from '../lib/sessions.mjs';
-import { joinToken, joinTokenId, joinTokenOk, joinWindow } from '../lib/join.mjs';
+import { joinToken, joinTokenId, joinTokenOk, joinWindow, noShowDue } from '../lib/join.mjs';
 import { fail, json } from '../lib/util.mjs';
 
 const secret = () => process.env.XD_SECRET;
@@ -68,9 +69,23 @@ export async function syncJoinLinks(now = nowIST()) {
   return todo.length;
 }
 
+// Absent by itself (lib/join.mjs noShowDue): yesterday's and today's sessions that had a Join link, ended, and were
+// never marked (nobody pressed Join now). INSERT IGNORE: a mark made a moment ago stays.
+export async function markNoShows(now = nowIST()) {
+  const [rows] = await db().query(
+    `SELECT s.id, s.pro_id, s.customer_id, s.date, s.end
+     FROM sessions s LEFT JOIN xd_attendance a ON a.session_id = s.id
+     WHERE s.mode = 'online' AND s.status IN ('confirmed', 'completed') AND a.session_id IS NULL AND s.date BETWEEN ? AND ?
+       AND JSON_EXTRACT(s.data, '$.joinUrl') IS NOT NULL`, [addDays(now.date, -1), now.date]);
+  const due = rows.filter((r) => noShowDue(r, now));
+  for (const r of due) await db().query(`INSERT IGNORE INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?,?,?,'absent','auto:nojoin',?)`,
+    [r.id, r.pro_id, r.customer_id, Date.now()]);
+  return due.length;
+}
+
 export function startJoinLinks() {
   if (!env('XD_PUBLIC_URL')) console.log(`Join links: ${base()} (set XD_PUBLIC_URL to the dashboard's address on the live server).`);
-  const run = () => syncJoinLinks().catch((e) => console.error('Join links:', e.message));
+  const run = () => syncJoinLinks().then(() => markNoShows()).catch((e) => console.error('Join links:', e.message));
   setTimeout(run, 5e3);
   setInterval(run, 60e3);
 }

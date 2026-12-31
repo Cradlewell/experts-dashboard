@@ -29,13 +29,22 @@ const TODAY_CLIENTS = "SELECT customer_id FROM sessions WHERE pro_id = ? AND dat
 // The Messages list: only the clients with a session today, with today's session (the next one still to come, else
 // the day's first), the last message and how many of the family's messages are unread. Opening the list marks the
 // family's waiting messages delivered (their two ticks).
-export async function chatList(me, now = nowIST()) {
+// also: a client opened from the message button on one of their sessions (Today, Upcoming): listed too, even when their
+// session is another day, with their next session.
+export async function chatList(me, now = nowIST(), also = null) {
   if (!(await chatOn())) return { on: false, clients: [] };
   const [rows] = await db().query(
     `SELECT c.id, c.name, COALESCE(MIN(CASE WHEN s.end > ? THEN s.start END), MIN(s.start)) AS start
      FROM sessions s JOIN customers c ON c.id = s.customer_id
      WHERE s.pro_id = ? AND s.date = ? AND s.status <> 'cancelled'
      GROUP BY c.id, c.name`, [now.time, me.id, now.date]);
+  if (also && !rows.some((r) => r.id === String(also)) && await isClient(me, also)) {
+    const [[r]] = await db().query(
+      `SELECT c.id, c.name, s.date, s.start FROM customers c LEFT JOIN sessions s ON s.customer_id = c.id AND s.pro_id = ? AND s.status <> 'cancelled'
+         AND (s.date > ? OR (s.date = ? AND s.end > ?))
+       WHERE c.id = ? ORDER BY s.date IS NULL, s.date, s.start LIMIT 1`, [me.id, now.date, now.date, now.time, String(also)]);
+    if (r) rows.push({ id: r.id, name: r.name, date: r.date, start: r.start });
+  }
   const [last] = await db().query(
     `SELECT m.customer_id, m.sender, m.body, m.at_ms, m.deleted_ms, f.name AS file_name, f.type AS file_type FROM chat_messages m
      LEFT JOIN chat_files f ON f.message_id = m.id
@@ -48,7 +57,7 @@ export async function chatList(me, now = nowIST()) {
   const lastOf = new Map(last.map((r) => [r.customer_id, r])), unreadOf = new Map(unread.map((r) => [r.customer_id, Number(r.n)]));
   const clients = rows.map((r) => {
     const l = lastOf.get(r.id);
-    return { id: r.id, name: String(r.name ?? 'Client').replace(/\.$/, ''), next: { date: now.date, start: r.start },
+    return { id: r.id, name: String(r.name ?? 'Client').replace(/\.$/, ''), next: r.start ? { date: r.date ?? now.date, start: r.start } : null,
       last: l ? { text: preview(l), atMs: Number(l.at_ms), mine: l.sender === 'expert' } : null, unread: unreadOf.get(r.id) ?? 0 };
   });
   // Newest conversation first, then the next session soonest, then by name.

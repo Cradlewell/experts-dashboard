@@ -1,7 +1,7 @@
 // The dashboard's API: /api/...  Every answer is JSON. Calls that change something must be POST with a JSON body;
 // the sign-in cookie is SameSite=Strict, so other websites cannot make them.
 import { login, sendReset, resetPassword, changePassword, usesDefault, sessionCookie, clearCookie, signedIn, isSecure, cleanEmail, validEmail } from './auth.mjs';
-import { expertView, markAttendance, changeSession, cancelSession, shareLink, ownerExperts, setAccess, changes, changeHandled } from './data.mjs';
+import { expertView, changeSession, cancelSession, shareLink, ownerExperts, setAccess, changes, changeHandled } from './data.mjs';
 import { connectStart, connectFinish, disconnect, oauthReady } from './connect.mjs';
 import { timesOf, saveTimes } from './times.mjs';
 import { setCalKey, removeCalKey } from './calsched.mjs';
@@ -125,7 +125,6 @@ export async function handleApi(req, res, url) {
     if (path.startsWith('/api/expert')) {
       if (me.role !== 'expert') return send(res, 403, { error: 'Only for experts.' });
       if (path === '/api/expert' && method === 'GET') return send(res, 200, await expertView(me));
-      if (path === '/api/expert/attendance' && method === 'POST') { const b = await readJson(req); await markAttendance(me, b.sessionId, b.status); return send(res, 200, { ok: true }); }
       if (path === '/api/expert/session/change' && method === 'POST') return send(res, 200, { ok: true, ...(await changeSession(me, await readJson(req))) });
       if (path === '/api/expert/class/link' && method === 'POST') return send(res, 200, { ok: true, ...(await shareLink(me, await readJson(req))) });
       if (path === '/api/expert/session/cancel' && method === 'POST') return send(res, 200, { ok: true, ...(await cancelSession(me, await readJson(req))) });
@@ -133,7 +132,7 @@ export async function handleApi(req, res, url) {
       if (path === '/api/expert/times' && method === 'GET') return send(res, 200, await timesOf(me, url.searchParams.get('fresh') === '1'));
       if (path === '/api/expert/times' && method === 'POST') return send(res, 200, { ok: true, ...(await saveTimes(me, await readJson(req))) });
       // Messages: the client list, one conversation (after: only newer messages), send one.
-      if (path === '/api/expert/messages' && method === 'GET') return send(res, 200, await chatList(me));
+      if (path === '/api/expert/messages' && method === 'GET') return send(res, 200, await chatList(me, undefined, url.searchParams.get('c')));
       if (path === '/api/expert/messages/thread' && method === 'GET') return send(res, 200, { messages: await chatThread(me, url.searchParams.get('c'), url.searchParams.get('after')) });
       if (path === '/api/expert/messages/send' && method === 'POST') {
         if (tooMany(req, 'chat', 120)) return send(res, 429, { error: 'Too many messages. Please wait a few minutes.' });

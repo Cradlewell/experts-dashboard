@@ -22,12 +22,12 @@ await makeDemo('cradlewell_xd_test', { quiet: true });
 const { makeServer } = await import('../server.mjs');
 const { connect, close, db } = await import('../server/db.mjs');
 const { outbox } = await import('../server/mail.mjs');
-const { addDays } = await import('../lib/time.mjs');
+const { addDays, toMin } = await import('../lib/time.mjs');
 const { setConnectionsOn, tokenFor } = await import('../server/connect.mjs');
-const { checkMeetings } = await import('../server/autoatt.mjs');
+const { checkMeetings, autoMark } = await import('../server/autoatt.mjs');
 const { syncLinks, syncBusy } = await import('../server/links.mjs');
 const { seal } = await import('../lib/seal.mjs');
-const { syncJoinLinks } = await import('../server/join.mjs');
+const { syncJoinLinks, markNoShows } = await import('../server/join.mjs');
 const { ipOf } = await import('../server/api.mjs');
 const { nowIST } = await import('../lib/time.mjs');
 setConnectionsOn((await connect()).connections);
@@ -113,11 +113,10 @@ try {
   check('owner pages closed to experts', (await call('/api/owner/experts', { cookie: neha })).status === 403);
 
   const done = view.groupCompleted[0].people[0], done2 = view.groupCompleted[0].people[1];
-  check('mark present', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'present' } })).status === 200);
-  const again = await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'absent' } });
-  check('a mark is final: it cannot be changed', again.status === 403 && /cannot be changed/.test(again.json?.error ?? ''));
-  check('not even to the same mark again', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'present' } })).status === 403);
-  check('mark absent', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done2.sessionId, status: 'absent' } })).status === 200);
+  // Attendance is filled in by itself (Join now: present; nobody joined: absent). Experts cannot mark it.
+  check('experts cannot mark attendance', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done.sessionId, status: 'present' } })).status === 404);
+  await db().query(`INSERT INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?, 'CW-E-101', ?, 'present', 'auto:join', 0), (?, 'CW-E-101', ?, 'absent', 'auto:nojoin', 0)`,
+    [done.sessionId, done.clientId, done2.sessionId, done2.clientId]);
   check('upcoming group classes: a count, no names', view.groupUpcoming.every((c) => typeof c.booked === 'number' && !('people' in c)));
   check("today's classes: a count, no names", view.groupToday.every((c) => typeof c.booked === 'number' && !('people' in c)));
   check('today lists only what has not ended yet', [...view.groupToday, ...view.oneToday].every((x) => x.date === view.now.date && !x.ended));
@@ -128,16 +127,12 @@ try {
   check('overview: a group class not ended yet is a count, no names', ov.filter((x) => x.kind === 'group' && !x.ended).every((x) => typeof x.booked === 'number' && !('who' in x) && !('people' in x)));
   check('overview: ended ones list who came (name and mark only, no phone numbers)', ov.filter((x) => x.ended).every((x) => x.people?.length === x.booked
     && x.people.every((p) => JSON.stringify(Object.keys(p)) === '["name","att"]')) && !JSON.stringify(ov).includes('phone'));
-  const [[future]] = await db().query("SELECT id FROM sessions WHERE pro_id = 'CW-E-101' AND date > CURDATE() LIMIT 1");
-  check('cannot mark a class that has not happened', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: future.id, status: 'present' } })).status === 400);
   const [[other]] = await db().query("SELECT id FROM sessions WHERE pro_id = 'CW-E-102' AND date < CURDATE() LIMIT 1");
-  // A mark filled in from Zoom is locked.
+  // A mark filled in from Zoom.
   const auto = view.groupCompleted[1].people[0];
   await db().query(`INSERT INTO xd_attendance (session_id, pro_id, customer_id, status, marked_by, marked_at) VALUES (?, 'CW-E-101', ?, 'absent', 'auto:zoom', 0)`, [auto.sessionId, auto.clientId]);
-  check('a mark from Zoom cannot be changed', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: auto.sessionId, status: 'present' } })).status === 403);
   const autoView = (await call('/api/expert', { cookie: neha })).json;
   check('the page says it came from Zoom', autoView.groupCompleted[1].people[0].attBy === 'zoom');
-  check("cannot mark another expert's session", (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: other.id, status: 'present' } })).status === 404);
   check('make-up requests are gone', (await call('/api/expert/followup', { cookie: neha, body: { sessionId: done2.sessionId, action: 'makeup' } })).status === 404);
   view = (await call('/api/expert', { cookie: neha })).json;
   const c0 = view.groupCompleted[0];
@@ -161,19 +156,21 @@ try {
     check('the page knows it cannot be changed', [...(await call('/api/expert', { cookie: neha })).json.oneToday, ...(await call('/api/expert', { cookie: neha })).json.oneUpcoming].find((x) => x.id === 'CW-S-SOON')?.canChange === false);
     await db().query("DELETE FROM sessions WHERE id = 'CW-S-SOON'");
   }
-  check('change refused: end before start', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '10:00', end: '09:00' } })).status === 400);
+  check('change refused: a start so late it would end after midnight', /ends the same day/.test((await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '23:50' } })).json?.error ?? ''));
   check('change refused: not a date', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: '2026-02-31', start: '10:00', end: '11:00' } })).status === 400);
   const past = addDays(view.now.date, -2);
   check('change refused: into the past', /hour from now/.test((await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: past, start: '10:00', end: '11:00' } })).json?.error ?? ''));
-  check('change refused: a link that is not https', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '10:00', end: '11:00', meetUrl: 'http://zoom.us/j/1' } })).status === 400);
-  check('move a 1-to-1 session and change its link', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '10:00', end: '10:45', meetUrl: 'https://zoom.us/j/999' } })).json?.people === 1);
+  const [[was]] = await db().query('SELECT start, end, JSON_UNQUOTE(JSON_EXTRACT(data, "$.meetUrl")) AS url FROM sessions WHERE id = ?', [one.id]);
+  const len = toMin(was.end) - toMin(was.start), endAt = `${String(Math.floor((600 + len) / 60)).padStart(2, '0')}:${String((600 + len) % 60).padStart(2, '0')}`;
+  // Only the date and start are taken: an end time or link sent along is ignored.
+  check('move a 1-to-1 session (date and start only)', (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: one.id, date: moveTo, start: '10:00', end: '23:00', meetUrl: 'https://zoom.us/j/999' } })).json?.people === 1);
   const [[moved]] = await db().query('SELECT date, start, end, JSON_UNQUOTE(JSON_EXTRACT(data, "$.meetUrl")) AS url FROM sessions WHERE id = ?', [one.id]);
-  check('the move is in the app\'s sessions table', moved.date === moveTo && moved.start === '10:00' && moved.end === '10:45' && moved.url === 'https://zoom.us/j/999', JSON.stringify(moved));
+  check('the move is in the app\'s sessions table: same length, same link', moved.date === moveTo && moved.start === '10:00' && moved.end === endAt && moved.url === was.url, JSON.stringify({ was, moved }));
   check("cannot change another expert's session", (await call('/api/expert/session/change', { cookie: neha, body: { sessionId: other.id, date: moveTo, start: '10:00', end: '11:00' } })).status === 404);
   check("cannot cancel another expert's session", (await call('/api/expert/session/cancel', { cookie: neha, body: { sessionId: other.id } })).status === 404);
 
   const cls = view.groupUpcoming[0];
-  const r1 = await call('/api/expert/session/change', { cookie: neha, body: { sessionId: cls.sessionId, whole: true, date: cls.date, start: '18:00', end: '19:00', meetUrl: cls.meetUrl } });
+  const r1 = await call('/api/expert/session/change', { cookie: neha, body: { sessionId: cls.sessionId, whole: true, date: cls.date, start: '18:00' } });
   check('move a whole group class: everyone in it moves', r1.json?.people === cls.booked, JSON.stringify(r1.json));
   view = (await call('/api/expert', { cookie: neha })).json;
   const movedCls = view.groupUpcoming.find((c) => c.date === cls.date && c.start === '18:00' && c.serviceId === cls.serviceId);
@@ -219,7 +216,6 @@ try {
   check('a whole-class move is one change with before and after', wholeMove?.before?.start && wholeMove.after.start === '18:00' && wholeMove.client === null);
   check('mark a change done', (await call('/api/owner/changes/done', { cookie: owner, body: { id: chg[0].id } })).status === 200);
 
-  check('an absence cannot be changed to present', (await call('/api/expert/attendance', { cookie: neha, body: { sessionId: done2.sessionId, status: 'present' } })).status === 403);
   check('the owner has no Follow-ups page', (await call('/api/owner/followups', { cookie: owner })).status === 404);
 
   // --- Neha connects her own Zoom and Google (Zoom and Google faked here) ---
@@ -572,19 +568,14 @@ try {
     await syncBusy();
     check('busy times unchanged: the app is not told again', await ver() === v0);
     check('a Cal.com expert gets no links made', !gcal.some((x) => x.body?.summary && !/Meera/.test(x.body.summary)));
-    // A link Meera types herself is hers: the dashboard's meeting is removed and her link is never replaced.
+    // Moved to another start: the dashboard's link stays, still looked after by the dashboard.
     await db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES ('CW-S-LNK3','CW-BK-LNK3','CW-C-9001','CW-E-103','lactation','Lactation Consultation',?,'15:00','15:45','online','confirmed',?)`,
       [tomorrow, JSON.stringify({ seq: 1, of: 1, meetUrl: '' })]);
     await syncLinks();
     const d3 = async () => (await db().query("SELECT data FROM sessions WHERE id = 'CW-S-LNK3'"))[0][0].data;
     const given = (await d3()).meetUrl;
-    const ch3 = (meetUrl) => call('/api/expert/session/change', { cookie: meera, body: { sessionId: 'CW-S-LNK3', date: tomorrow, start: '15:30', end: '16:15', meetUrl } });
-    check('moved keeping the dashboard\'s link: still looked after by the dashboard', (await ch3(given)).status === 200 && (await d3()).xdLink === true);
-    gcal.length = 0;
-    check('her own link typed in', (await ch3('https://zoom.us/j/12345678901')).status === 200 && (await d3()).xdLink === false);
-    await syncLinks();
-    check('her own link: the dashboard\'s meeting removed, her link kept', (await d3()).meetUrl === 'https://zoom.us/j/12345678901'
-      && gcal.some((x) => x.method === 'DELETE') && !gcal.some((x) => x.method === 'POST'), JSON.stringify(gcal));
+    const ch3 = await call('/api/expert/session/change', { cookie: meera, body: { sessionId: 'CW-S-LNK3', date: tomorrow, start: '15:30', meetUrl: 'https://zoom.us/j/12345678901' } });
+    check('moved: still the dashboard\'s link, still looked after by the dashboard (a link sent along is ignored)', ch3.status === 200 && (await d3()).meetUrl === given && (await d3()).xdLink === true);
     await db().query("DELETE FROM sessions WHERE id = 'CW-S-LNK3'");
   } finally { globalThis.fetch = realFetch; }
 
@@ -642,8 +633,6 @@ try {
     const many = await Promise.all(Array.from({ length: 40 }, () => call('/api/join', { body: { t: tok(j1) } })));
     check('40 taps from one address (families on one mobile network): all go through', many.every((r) => r.status === 200));
     await db().query("UPDATE sessions SET date = ? WHERE id = 'CW-S-JN1'", [addDays(n.date, -1)]);
-    const over = await call('/api/expert/attendance', { cookie: await signIn('meera@example.com'), body: { sessionId: 'CW-S-JN1', status: 'absent' } });
-    check('after the session the expert cannot change a Join now mark', over.status === 403 && /Join link/.test(over.json.error) && (await att('CW-S-JN1')).status === 'present');
     const ne = await call('/api/join', { body: { t: tok(j2) } });
     check('no email on file: also sent to the meeting and marked present', ne.status === 200 && ne.json.url && (await att('CW-S-JN2'))?.status === 'present');
     check('before the Join link opens: said so, not marked', (await call(`/api/join/info?t=${encodeURIComponent(tok(j3))}`)).json.state === 'early'
@@ -880,6 +869,11 @@ try {
     const [[other]] = await db().query("SELECT id FROM customers WHERE id NOT IN (SELECT customer_id FROM sessions WHERE pro_id = 'CW-E-104')");
     let l = await call('/api/expert/messages', { cookie: kav });
     check('Messages: a client with no session today is not listed', l.status === 200 && l.json.on && !l.json.clients.some((c) => c.id === mine.id), JSON.stringify(l.json).slice(0, 200));
+    const picked = await call(`/api/expert/messages?c=${mine.id}`, { cookie: kav });
+    check('Messages: opened from a session\'s message button, a client whose session is another day is listed, with that next session',
+      picked.status === 200 && picked.json.clients.some((c) => c.id === mine.id && c.next?.date > td), JSON.stringify(picked.json).slice(0, 200));
+    check('Messages: the message button cannot list someone who is not her client',
+      !(await call(`/api/expert/messages?c=${other.id}`, { cookie: kav })).json.clients.some((c) => c.id === other.id));
     await db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES ('CW-S-MSG1','BK-MSG1',?,'CW-E-104','lactation','Lactation Consultation',?,'23:30','23:59','online','confirmed','{}')`, [mine.id, td]);
     l = await call('/api/expert/messages', { cookie: kav });
     check('Messages: the list has Kavya\'s clients with a session today, with its time', l.status === 200 && l.json.on && l.json.clients.some((c) => c.id === mine.id && c.next?.date === td && c.next.start === '23:30' && c.unread === 0), JSON.stringify(l.json).slice(0, 200));
@@ -927,6 +921,35 @@ try {
     check('Messages: another expert cannot open her file', (await fetch(`${base}${pic.json.message.file.url}`, { headers: { Cookie: neh } })).status === 404);
     const nt = await call(`/api/expert/messages/thread?c=${mine.id}`, { cookie: neh });
     check('Messages: another expert does not see Kavya\'s chat', nt.status === 404 || (nt.status === 200 && !nt.json.messages.length), `${nt.status} ${nt.text.slice(0, 120)}`);
+  }
+
+  // --- absent by itself: nobody pressed Join now (last: it marks every such session in the test database) ---
+  {
+    const n = nowIST(), y = addDays(n.date, -1);
+    const add = (id, date, meetUrl) => db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES (?,?,'CW-C-JN1','CW-E-103','lactation','Lactation Consultation',?,'10:00','10:45','online','confirmed',?)`,
+      [id, `BK-${id}`, date, JSON.stringify({ seq: 1, of: 1, meetUrl })]);
+    await add('CW-S-NS1', y, 'https://meet.google.com/abc-defg-hij'); // ended yesterday, with a link
+    await add('CW-S-NS2', y, 'https://meet.google.com/'); // the link never shared: still nobody joined
+    await add('CW-S-NS3', addDays(n.date, 1), 'https://meet.google.com/abc-defg-hij'); // not yet
+    await add('CW-S-NS4', y, 'https://meet.google.com/abc-defg-hij'); // for Zoom/Meet to put right
+    await add('CW-S-NS5', addDays(n.date, -3), 'https://meet.google.com/abc-defg-hij'); // too long ago
+    await syncJoinLinks();
+    await db().query("UPDATE sessions SET data = JSON_SET(data, '$.joinUrl', 'x') WHERE id = 'CW-S-NS5'");
+    await markNoShows();
+    const att = async (id) => (await db().query('SELECT status, marked_by FROM xd_attendance WHERE session_id = ?', [id]))[0][0] ?? null;
+    check('nobody pressed Join now: absent by itself once it ended', JSON.stringify(await att('CW-S-NS1')) === '{"status":"absent","marked_by":"auto:nojoin"}');
+    check('the link never shared: absent too (nobody joined)', (await att('CW-S-NS2'))?.marked_by === 'auto:nojoin');
+    check('not before it ends, not days later', await att('CW-S-NS3') === null && await att('CW-S-NS5') === null);
+    check('a Join now mark is never touched', JSON.stringify(await att('CW-S-JN2')) === '{"status":"present","marked_by":"auto:join"}');
+    const meera = await signIn('meera@example.com');
+    const p1 = (await call('/api/expert', { cookie: meera })).json;
+    const item = JSON.stringify(p1).includes('"attBy":"nojoin"');
+    check('the expert sees it, and cannot change it', item && (await call('/api/expert/attendance', { cookie: meera, body: { sessionId: 'CW-S-NS1', status: 'present' } })).status === 404
+      && (await att('CW-S-NS1')).status === 'absent');
+    await autoMark('CW-S-NS4', 'CW-E-103', 'CW-C-JN1', 'present', 'meet');
+    await autoMark('CW-S-JN2', 'CW-E-103', 'CW-C-JN2', 'absent', 'meet');
+    check('Google Meet or Zoom put in who really came over it, never over another mark', JSON.stringify(await att('CW-S-NS4')) === '{"status":"present","marked_by":"auto:meet"}'
+      && (await att('CW-S-JN2')).marked_by === 'auto:join');
   }
 
   // --- too many wrong passwords for one email: it waits, even for the right one ---

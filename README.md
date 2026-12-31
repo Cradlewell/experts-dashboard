@@ -1,7 +1,7 @@
 # Cradlewell experts dashboard
 
 A separate website where each Cradlewell expert signs in and sees **only their own** classes, 1-to-1 sessions and
-clients, marks who came, and can change, cancel or add their own sessions. Every active expert with an email in the
+clients, sees who came (attendance fills itself in; experts do not mark it), and can change, cancel or add their own sessions. Every active expert with an email in the
 admin dashboard can sign in and do everything on their own dashboard; the owner can block one.
 
 It uses the Cradlewell app's MySQL database. Experts, clients and services are still managed in the Cradlewell admin
@@ -21,10 +21,9 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
 | My times | weekly hours like Cal.com's availability page (each day on or off, with its ranges), for experts on the Cradlewell calendar (days off are set by the Cradlewell team in the admin dashboard); the same hours read from Cal.com, read only, for the rest; for an expert whose booking link is on HashCal (`https://cal.hashboard.in/<name>/<page>`), that page's weekly times and session length, read only (changed in HashCal) |
 
 - **Today** lists all of today's classes and sessions. Once a class has ended it shows how many booked, came and
-  were absent; **Mark attendance** (or **See who came**) opens the names to mark each person present or absent.
+  were absent; **See who came** opens the names, each present or absent.
 - **Completed** is a table, one row per class (date and time, class, booked, came, absent, not marked). Clicking a
-  class opens everyone who booked it, to mark or change attendance. 1-to-1 sessions are a table too, attendance in
-  each row.
+  class opens everyone who booked it, with whether they came. 1-to-1 sessions are a table too, attendance in each row.
 - **Upcoming** is a table too: date, time, class (and how many booked) or client, and the meeting link to copy or
   open. **Change** opens the date, start, end and meeting link to change, and **Cancel this class** (or session).
   For a group class the change is for everyone booked into it. Today's classes and sessions that have not ended have
@@ -34,7 +33,7 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
   remembers the choice), with page numbers.
 - Meeting links come from the Cal.com booking (Zoom or Google Meet). A booking with no video link is shown in red.
 - **Clients** has Active (a session still to come; shown first) and Completed (every booking done, with the last
-  session). Clicking a client opens their sessions: each one that has ended with whether they came (to mark once),
+  session). Clicking a client opens their sessions: each one that has ended with whether they came,
   then what is still to come, each with **Change** (move or cancel it for this client only). Experts cannot add
   sessions. Clients appear by name only: no phone numbers or emails.
 - Changes go straight into the app's `sessions` table: cancelling sets the status to `cancelled`, the app's own way
@@ -203,7 +202,11 @@ start and closes at the end.
 
 - The Join page asks for the camera and microphone (**Allow camera and microphone**, with a preview), then
   **Join now** opens the meeting and marks them **present** (shown as "Joined from the app"; nobody can change it).
-  Those who never press it are marked from Zoom or Google Meet (below), or by the expert.
+  Those who never press it are marked **absent** by themselves as soon as the session ends (`auto:nojoin`, shown as
+  "Didn't join"), for yesterday's and today's sessions, even when the link was never shared. Zoom or Google Meet,
+  when connected (below), replace it with who really came.
+- **Experts do not mark attendance**: the dashboard only shows it (older marks experts made stay as they are).
+- Cal.com's own video room (`app.cal.com/video/…`) opens from Join now like a Zoom or Meet link.
 - No meeting link yet: the page says it is waiting for the teacher and opens as soon as the link is shared.
 - Each Join now is kept (`xd_joins`).
 
@@ -225,16 +228,15 @@ or Google Meet who joined, and fills in attendance:
   long enough: 30 minutes of a 1-hour (or longer) class, 20 of a 45-minute one, 10 of a shorter one. Rejoins are added up.
 - **Absent**: everyone else booked: they left early, or did not join, or joined under a name that could not be
   matched ("iPhone", a phone number). The class shows who joined but was not matched, with their minutes.
-- Only a class or session without a Zoom or Meet link (or one Zoom or Google has no record of) is left for the expert
-  to mark.
-- It never changes a mark someone already made. A mark it makes is **locked**: nobody can change it on the dashboard.
+- A class or session without a Zoom or Meet link (or one Zoom or Google has no record of) keeps what Join now gave.
+- It never changes a mark someone already made, only the absent put in when nobody pressed Join now.
 - If Zoom or Google has no record yet, it looks again (15, 30, 45 … minutes later, about 7 hours in all).
 
 Only meetings whose link has a Zoom meeting ID (`zoom.us/j/…`) or a Meet code (`meet.google.com/abc-defg-hij`) can be
 looked up; a personal Zoom link (`zoom.us/my/…`) cannot. Only names and minutes are kept (`xd_meetings`), no emails.
 
 Whose Zoom or Google it reads: the expert's own account if they connected it (best, below), else a company account
-(further below), else nothing and the expert marks attendance.
+(further below), else nothing and attendance comes from Join now only.
 
 ### Each expert connects their own account (best)
 
