@@ -1,12 +1,12 @@
 // Signing in: an email address and a password. Forgot it: a link sent to the email to choose a new one.
-// - The owner: any address in OWNER_EMAILS.
-// - An expert: the email saved for them in the admin dashboard. Every active expert may, unless the owner blocked them.
+// Only experts: the email saved for them in the admin dashboard. Every active expert may, unless the Cradlewell team
+// blocked them (admin dashboard → Experts).
 // After that, the browser keeps a signed cookie (HttpOnly, 30 days). Every request checks it again against the
 // database, so blocking an expert (or making them inactive in the admin dashboard) signs them out at once.
 import { randomBytes, createHmac, timingSafeEqual, scrypt } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { db } from './db.mjs';
-import { env, ownerEmails, ENV_FILE } from './env.mjs';
+import { env, ENV_FILE } from './env.mjs';
 import { sendMail } from './mail.mjs';
 import { expertWithAccess } from './experts.mjs';
 import { checkIdentities, dropBrowsers, RESET_NEEDED } from './identity.mjs';
@@ -26,7 +26,6 @@ export const validEmail = (e) => e.length <= 120 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 // --- who an email belongs to -----------------------------------------------------------------------
 async function whoByEmail(email) {
-  if (ownerEmails().includes(email)) return { role: 'owner', id: email, email, name: 'Owner', ver: 0 };
   let x = await expertWithAccess('email', email);
   if (x && await checkIdentities(x.id)) x = await expertWithAccess('email', email); // the profile just changed hands
   return x ? { role: 'expert', id: x.id, email: x.email, name: x.name, ver: x.tokenVer } : null;
@@ -169,10 +168,6 @@ function readCookie(req) {
 export async function signedIn(req) {
   const c = readCookie(req);
   if (!c) return null;
-  if (c.r === 'owner') {
-    if (!ownerEmails().includes(c.e) || (await pwVersion({ role: 'owner', id: c.e })) !== (c.p ?? 0)) return null;
-    return { role: 'owner', id: c.e, email: c.e, name: 'Owner' };
-  }
   if (c.r !== 'expert') return null;
   const x = await expertWithAccess('id', c.id);
   if (!x || x.email !== c.e || x.tokenVer !== c.v || (await pwVersion({ role: 'expert', id: x.id })) !== (c.p ?? 0)) return null;

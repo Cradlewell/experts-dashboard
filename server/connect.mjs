@@ -183,7 +183,7 @@ export async function tokenFor(proId, app) {
 export const canLink = (app, scopes) => app === 'zoom' || String(scopes ?? '').split(' ').includes(EVENTS_SCOPE);
 export const canBusy = (app, scopes) => app === 'meet' && String(scopes ?? '').split(' ').includes(EVENTS_SCOPE);
 
-// Working connections of experts who still have access (active, not blocked by the owner). A blocked expert's own
+// Working connections of experts who still have access (active, not blocked in the admin dashboard). A blocked expert's own
 // Google/Zoom account gets no new meetings or invites and is not read.
 const LIVE = `SELECT c.pro_id, c.app, c.scopes FROM xd_connections c JOIN professionals p ON p.id = c.pro_id
   LEFT JOIN xd_access a ON a.pro_id = c.pro_id WHERE c.status = 'ok' AND p.active = 1 AND COALESCE(a.enabled, 1) = 1`;
@@ -214,18 +214,6 @@ export async function connectionsOf(proId) {
   for (const app of ['zoom', 'meet']) {
     const r = rows.find((x) => x.app === app);
     out[app] = { ready: ready[app], connected: !!r, account: r?.account ?? '', broken: r?.status === 'broken', since: r ? Number(r.connected_at) : null, links: !!r && canLink(app, r.scopes) };
-  }
-  return out;
-}
-
-// For the owner's Experts page: Map proId -> [{app, broken}].
-export async function connectionsByPro() {
-  const out = new Map();
-  if (!tableOn) return out;
-  const [rows] = await db().query('SELECT pro_id, app, status FROM xd_connections');
-  for (const r of rows) {
-    if (!out.has(r.pro_id)) out.set(r.pro_id, []);
-    out.get(r.pro_id).push({ app: r.app, broken: r.status === 'broken' });
   }
   return out;
 }

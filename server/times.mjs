@@ -112,7 +112,7 @@ export async function timesOf(me, fresh = false, now = nowIST()) {
     return { calendar: 'cal', provider: 'hashcal', today: now.date, editable: false, ...h, daysOff: (h.daysOff ?? []).filter((d) => d >= now.date) };
   }
   if (onCal(me)) {
-    // With the Cal.com API key the owner added for them: their Cal.com schedule, to change here. Without: the hours
+    // With the Cal.com API key saved for them in the admin dashboard (their expert profile): their Cal.com schedule, to change here. Without: the hours
     // their free times show, read only.
     let sched = null;
     try { sched = await calHours(me, fresh); } catch (e) { console.error(`Cal.com schedule (${me.id}):`, e.message); }

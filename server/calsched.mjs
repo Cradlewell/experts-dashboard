@@ -1,19 +1,17 @@
 // An expert's weekly hours in Cal.com, read and changed with a Cal.com API key (Cal.com → Settings → Developer → API
-// keys). Each expert has their own Cal.com account; the owner adds each expert's key on the owner's Experts page
-// (experts cannot add or remove one). It is checked against Cal.com (the key's account must be the one in their
-// booking link, https://cal.com/<username>/<event>) and kept sealed in xd_calkeys (lib/seal.mjs, with XD_SECRET). A Cradlewell key in CAL_API_KEY is used too,
+// keys). Each expert has their own Cal.com account; the Cradlewell team saves each expert's key with them in the admin
+// dashboard (their expert profile: professionals.cal_key, checked there against Cal.com: the key's account must be the
+// one in their booking link, https://cal.com/<username>/<event>). Experts cannot add or remove one. A Cradlewell key in CAL_API_KEY is used too,
 // for any expert whose link is on that one account. With a key, My times shows and saves the schedule their event uses
 // (or their default schedule): the same weekly hours and date overrides as Cal.com's availability page.
 import { createHash } from 'node:crypto';
 import { db } from './db.mjs';
 import { env } from './env.mjs';
-import { seal, unseal } from '../lib/seal.mjs';
 import { calWeekToHours, hoursToCalWeek, calOverridesOut, overridesToCal } from '../lib/hours.mjs';
 import { calLink } from '../lib/sessions.mjs';
 import { fail } from '../lib/util.mjs';
 
 const CAL_API = 'https://api.cal.com/v2';
-const secret = () => process.env.XD_SECRET;
 
 async function call(key, path, { method = 'GET', body, version } = {}) {
   let r;
@@ -44,8 +42,9 @@ const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLower
 
 // The key to use for this expert: their own, else the Cradlewell one when it is for the same account. {key, own} or null.
 async function keyFor(me) {
-  const [[row]] = await db().query('SELECT key_enc FROM xd_calkeys WHERE pro_id = ?', [me.id]);
-  const own = row && unseal(secret(), row.key_enc);
+  // Their own key, as the admin dashboard saved it. No cal_key column yet (the Cradlewell server adds it): none.
+  const [[row]] = await db().query('SELECT cal_key FROM professionals WHERE id = ?', [me.id]).catch(() => [[null]]);
+  const own = row?.cal_key;
   if (own) return { key: own, own: true };
   const shared = env('CAL_API_KEY').trim(), link = calLink(me.expert.calUrl);
   if (shared && link) {
@@ -126,28 +125,4 @@ export async function saveCalHours(me, hours, overrides, check, length) {
     try { await call(r.key, `/event-types/${r.event.id}`, { method: 'PATCH', version: '2026-06-12', body }); }
     catch (e) { throw fail(e.status ?? 502, `Your hours were saved, but not the session length. ${e.message}`); }
   }
-}
-
-// The owner adds an expert's key (expert: {id, name, calUrl} from the admin dashboard), checked with Cal.com: it must be
-// for the account in their booking link. Kept sealed; never sent back to any page.
-export async function setCalKey(expert, rawKey) {
-  const key = String(rawKey ?? '').trim();
-  if (!/^cal_[A-Za-z0-9_]{8,200}$/.test(key)) throw fail(400, 'Paste the whole API key from Cal.com. It starts with cal_');
-  const link = calLink(expert.calUrl);
-  if (!link) throw fail(400, `${expert.name}'s Cal.com link in the admin dashboard is not a booking link. Fix it there first.`);
-  const acc = await account(key);
-  if (!same(acc?.username, link.username)) throw fail(400, `This key is for the Cal.com account "${acc?.username}", but ${expert.name}'s booking link is on "${link.username}". Use the key of that account.`);
-  await db().query(`INSERT INTO xd_calkeys (pro_id, key_enc, username, added_at) VALUES (?,?,?,?)
-    ON DUPLICATE KEY UPDATE key_enc = VALUES(key_enc), username = VALUES(username), added_at = VALUES(added_at)`, [expert.id, seal(secret(), key), acc.username, Date.now()]);
-}
-
-export async function removeCalKey(proId) {
-  forget({ id: proId });
-  await db().query('DELETE FROM xd_calkeys WHERE pro_id = ?', [proId]);
-}
-
-// For the owner's Experts page: proId -> {username, addedAt} (never the key).
-export async function calKeysByPro() {
-  const [rows] = await db().query('SELECT pro_id, username, added_at FROM xd_calkeys');
-  return new Map(rows.map((r) => [r.pro_id, { username: r.username, addedAt: Number(r.added_at) }]));
 }

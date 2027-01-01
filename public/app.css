@@ -413,17 +413,6 @@ textarea.in { padding: 8px 12px; min-height: 72px; resize: vertical; }
 }
 .wkside > .btn2 { justify-content: center; }
 
-/* Owner's Experts page: the Cal.com page and its API key (added by the owner only); sign-in status. */
-.ox td { vertical-align: middle; }
-.calk { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
-.calurl { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-2); text-decoration: none; }
-.calurl:hover { color: var(--accent-dark); text-decoration: underline; }
-.ox .row { gap: 10px; }
-.ox .linkbtn { min-height: 28px; padding: 0; font-size: 13px; }
-.ox .linkbtn.danger { color: var(--red-ink); }
-.calk form { gap: 6px; }
-.calk .in.sm { min-height: 32px; width: 180px; font-size: 13px; padding: 0 10px; }
-
 /* Session reminders: the Overview's "Turn on" card and the bar when a session starts in the next 10 minutes. */
 .remind, .soon { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 12px; margin-bottom: 18px; }
 .remind { background: var(--accent-soft); }

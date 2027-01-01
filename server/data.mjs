@@ -1,17 +1,13 @@
 // What the dashboard reads and writes. Every expert function takes the signed-in expert and only touches their own
 // sessions. Every expert can change, cancel or add their own sessions on their own dashboard (written to the app's
-// sessions table, and noted in xd_changes for the owner). Attendance fills itself in (server/join.mjs, server/autoatt.mjs).
+// sessions table, and noted in xd_changes for the Cradlewell team: admin dashboard → Expert changes). Attendance fills itself in (server/join.mjs, server/autoatt.mjs).
 import { db } from './db.mjs';
 import { nowIST, addDays, hasEnded, toMin, canChange, CHANGE_BEFORE, isDate } from '../lib/time.mjs';
 import { fail, json } from '../lib/util.mjs';
-import { bookingApp } from './bookapp.mjs';
 import { chatUnread } from './messages.mjs';
 import { buildItems, groupClasses, split, clientRows, meetingLink, usedApp, clientCounts } from '../lib/sessions.mjs';
 import { nav } from '../lib/tabs.mjs';
-import { allExperts } from './experts.mjs';
-import { connectionsOf, connectionsByPro } from './connect.mjs';
-import { calKeysByPro } from './calsched.mjs';
-import { dropBrowsers } from './identity.mjs';
+import { connectionsOf } from './connect.mjs';
 import { appForServices } from '../lib/links.mjs';
 
 const PAST_DAYS = 60, NEXT_DAYS = 60;
@@ -95,7 +91,7 @@ async function ownSession(me, sessionId, q = db()) {
 
 // --- changing, cancelling and adding sessions -------------------------------------------------------------
 // These write to the Cradlewell app's sessions table. Cancelling sets status 'cancelled', the way the app does; no row
-// is ever deleted. Each change is also noted in xd_changes, so the owner can tell the client and update Cal.com.
+// is ever deleted. Each change is also noted in xd_changes, so the Cradlewell team can tell the client and update Cal.com (admin dashboard → Expert changes).
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 // The new date and start of a session: real, and at least an hour from now (never in the past).
 function checkWhen(date, start, now) {
@@ -203,65 +199,4 @@ export async function cancelSession(me, { sessionId, whole }, now = nowIST()) {
     await note(q, me, 'cancel', rows, slot(rows[0]), null);
     return { people: rows.length };
   });
-}
-
-// --- the owner's pages ------------------------------------------------------------------------------------
-export async function ownerExperts(now = nowIST()) {
-  const [experts, conns, calKeys] = await Promise.all([allExperts(), connectionsByPro(), calKeysByPro()]);
-  const ids = experts.map((e) => e.id);
-  const counts = new Map(), urls = new Map();
-  if (ids.length) {
-    const [rows] = await db().query(
-      `SELECT s.pro_id, s.date, s.end, s.status, JSON_UNQUOTE(JSON_EXTRACT(s.data, '$.meetUrl')) AS url, a.status AS att
-       FROM sessions s LEFT JOIN xd_attendance a ON a.session_id = s.id
-       WHERE s.pro_id IN (?) AND s.status <> 'cancelled' AND s.date BETWEEN ? AND ?`, [ids, addDays(now.date, -14), addDays(now.date, NEXT_DAYS)]);
-    for (const r of rows) {
-      const c = counts.get(r.pro_id) ?? { today: 0, upcoming: 0, toMark: 0, noLink: 0 };
-      const ended = r.status === 'completed' || hasEnded(r.date, r.end, now);
-      if (r.date === now.date) c.today += 1;
-      if (!ended) { c.upcoming += 1; if (!meetingLink(r.url).ok) c.noLink += 1; }
-      if (ended && !r.att) c.toMark += 1;
-      counts.set(r.pro_id, c);
-      if (!urls.has(r.pro_id)) urls.set(r.pro_id, []);
-      urls.get(r.pro_id).push(r.url);
-    }
-  }
-  // app: from the expert's own session links (the admin dashboard's setting is Google Meet for everyone).
-  // connected: the Zoom or Google accounts they connected themselves ([{app, broken}]). calKey: the Cal.com API key the
-  // owner added for them ({username, addedAt}, never the key itself), or null.
-  // The app their booking link uses now (appFrom: 'Cal.com' or 'HashCal'): new bookings get that, whatever older
-  // sessions used (a link changed from Cal.com to HashCal). Without a booking link, or when it does not say: the app
-  // of their sessions' links. The booking pages are asked at the same time.
-  return Promise.all(experts.map(async (e) => {
-    const b = e.calUrl ? await bookingApp(e.calUrl) : { app: '', from: '' };
-    const app = b.app || usedApp(urls.get(e.id) ?? []);
-    return { ...e, app, appFrom: b.app ? b.from : '', connected: conns.get(e.id) ?? [], calKey: calKeys.get(e.id) ?? null, counts: counts.get(e.id) ?? { today: 0, upcoming: 0, toMark: 0, noLink: 0 } };
-  }));
-}
-
-// Every expert can sign in. The owner can block one (someone who left, say) and unblock them again.
-export async function setAccess(owner, proId, enabled) {
-  const e = (await allExperts()).find((x) => x.id === proId);
-  if (!e) throw fail(404, 'Expert not found.');
-  // Blocking: token_ver goes up, so every earlier sign-in of this expert stops working now.
-  await db().query(
-    `INSERT INTO xd_access (pro_id, enabled, token_ver, updated_by, updated_at) VALUES (?,?,?,?,?)
-     ON DUPLICATE KEY UPDATE token_ver = IF(VALUES(enabled) = 0, token_ver + 1, token_ver), enabled = VALUES(enabled),
-       updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`,
-    [proId, enabled ? 1 : 0, enabled ? 0 : 1, owner.email, Date.now()]);
-  if (!enabled) await dropBrowsers(proId); // their reminders stop too (an unblocked expert turns them on again)
-}
-
-// Sessions experts changed, cancelled or added in the last 30 days (and any not yet handled), newest first.
-export async function changes() {
-  const [rows] = await db().query(
-    `SELECT x.*, p.name AS expert FROM xd_changes x LEFT JOIN professionals p ON p.id = x.pro_id
-     WHERE x.status = 'open' OR x.done_at > ? ORDER BY x.status = 'open' DESC, x.done_at DESC LIMIT 300`, [Date.now() - 30 * 864e5]);
-  return rows.map((r) => ({ id: r.id, expert: r.expert ?? r.pro_id, action: r.action, title: r.title, kind: r.kind, people: r.people, client: r.client,
-    before: r.before_json ? json(r.before_json) : null, after: r.after_json ? json(r.after_json) : null, by: r.done_by, at: r.done_at, status: r.status, handledBy: r.handled_by }));
-}
-
-export async function changeHandled(owner, id) {
-  const [r] = await db().query(`UPDATE xd_changes SET status = 'done', handled_by = ?, handled_at = ? WHERE id = ? AND status = 'open'`, [owner.email, Date.now(), Number(id) || 0]);
-  if (!r.affectedRows) throw fail(404, 'Already done.');
 }

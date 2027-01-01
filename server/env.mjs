@@ -13,5 +13,3 @@ if (existsSync(ENV_FILE)) {
 
 export const env = (name, fallback = '') => process.env[name] ?? fallback;
 
-// The owner's email addresses (comma separated): they sign in to the owner pages.
-export const ownerEmails = () => env('OWNER_EMAILS').toLowerCase().split(/[\s,]+/).filter(Boolean);

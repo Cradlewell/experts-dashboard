@@ -152,7 +152,7 @@ function App() {
   if (hash.startsWith('reset=')) body = html`<${ResetPassword} token=${hash.slice(6)} />`;
   else if (me === undefined) body = html`<div class="center"><p class="muted">Loading…</p></div>`;
   else if (!me) body = html`<${SignIn} onIn=${load} />`;
-  else body = me.role === 'owner' ? html`<${Owner} me=${me} signOut=${signOut} />` : html`<${Expert} me=${me} signOut=${signOut} />`;
+  else body = html`<${Expert} me=${me} signOut=${signOut} />`;
   return html`${body}<${Toast} />`;
 }
 
@@ -944,7 +944,7 @@ function Times() {
       </div></div>`;
   }
 
-  // On Cal.com without a key (the owner adds each expert's key): the hours their free times show, read only.
+  // On Cal.com without a key (the Cradlewell team saves each expert's key in the admin dashboard): the hours their free times show, read only.
   if (t.calendar === 'cal' && !t.editable) {
     return html`<div class="wkbar"><span class="muted">From your Cal.com account</span><a class="btn2" href="https://app.cal.com/availability" target="_blank" rel="noopener noreferrer">Edit in Cal.com</a></div>
       <div class="wkpage one"><div class="stack">
@@ -1103,7 +1103,7 @@ function Upcoming({ kind, list, today, reload, reset, empty }) {
 // Move a session to another date or start time. whole: a group class, for everyone booked into it. The end follows
 // from the session's own length (the server works it out too) and the meeting link stays. It is closed with the
 // button that opened it (Reschedule / Close).
-// The change goes into the Cradlewell app; the owner sees it on their Changes page.
+// The change goes into the Cradlewell app; the Cradlewell team sees it in the admin dashboard (Expert changes).
 function SessionEdit({ x, sessionId, whole = false, people = 1, what, reload, onClose }) {
   const [f, setF] = useState({ date: x.date, start: x.start });
   const mins = Math.max(toM(x.end) - toM(x.start), 15), endM = f.start ? toM(f.start) + mins : 0;
@@ -1305,134 +1305,6 @@ function ClientSessions({ c, today, reload, group }) {
         ${group && html`<p class="muted">Only for ${c.name}: moving it moves her into the class at that time, if there is one.</p>`}
         <${SessionEdit} x=${s} sessionId=${s.id} what="session" reload=${reload} onClose=${() => flipEdit(s.id)} /></td></tr>`}`)}</tbody></table></div>`}
   </div>`;
-}
-
-// ---------- the owner's pages ----------
-const OWNER_NAV = [
-  { key: 'experts', label: 'Experts', subs: [] },
-  { key: 'changes', label: 'Changes', subs: [] },
-];
-const OWNER_TITLES = {
-  experts: 'Experts',
-  changes: 'Changes',
-};
-const teachLabel = (t) => (t.group && t.one ? 'Group and 1-to-1' : t.group ? 'Group' : t.one ? '1-to-1' : 'Nothing yet');
-
-function Owner({ me, signOut }) {
-  const [hash, go] = useHash();
-  const cur = OWNER_NAV.some((t) => t.key === hash) ? hash : 'experts';
-  const [data, setData] = useState(null);
-  const [chg, setChg] = useState(null);
-  const [err, setErr] = useState('');
-  const reload = useCallback(() => Promise.all([api('/api/owner/experts').then(setData), api('/api/owner/changes').then((d) => setChg(d.changes))])
-    .then(() => setErr(''), (x) => setErr(x.message)), []);
-  useEffect(() => { reload(); }, []);
-  const title = OWNER_TITLES[cur];
-  const openChg = chg?.filter((x) => x.status === 'open').length ?? 0;
-  const nav = OWNER_NAV.map((t) => (t.key === 'changes' && openChg ? { ...t, label: `Changes (${openChg})` } : t));
-  let body = html`<p class="muted">Loading…</p>`;
-  if (data && chg) body = cur === 'changes' ? html`<${OwnerChanges} list=${chg} reload=${reload} />` : html`<${OwnerExperts} data=${data} reload=${reload} />`;
-  return html`<${Shell} me=${me} nav=${nav} page=${cur} go=${go} title=${title} signOut=${signOut}>
-    ${err && html`<p class="err" role="alert">${err}</p>`}${body}</${Shell}>`;
-}
-
-// Each Cal.com expert's Cal.com API key: only the owner adds, changes or removes it (lets the expert change their
-// Cal.com hours on My times). The key itself never comes back to the page.
-function CalKey({ e, reload }) {
-  const [open, setOpen] = useState(false);
-  const [key, setKey] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [removing, setRemoving] = useState(false);
-  const send = async (body, done) => {
-    setBusy(true);
-    try { await api('/api/owner/calkey', { proId: e.id, ...body }); toast(done); setOpen(false); setKey(''); await reload(); } catch (x) { toast(x.message, true); }
-    setBusy(false);
-  };
-  const save = (ev) => { ev.preventDefault(); send({ key }, `Cal.com key added for ${e.name}.`); };
-  const page = e.calUrl.replace(/^https?:\/\/(app\.)?cal\.com\//, '');
-  if (/^https:\/\/cal\.hashboard\.in\//i.test(e.calUrl)) {
-    return html`<div class="calk"><a class="calurl" href=${e.calUrl} target="_blank" rel="noopener noreferrer" title=${e.calUrl}>${e.calUrl.replace(/^https:\/\/cal\.hashboard\.in\//i, '')}</a>
-      <div class="row nowrap"><span class="chip grey">HashCal</span><span class="hint">Times shown, changed in HashCal</span></div></div>`;
-  }
-  return html`<div class="calk">
-    <a class="calurl" href=${e.calUrl} target="_blank" rel="noopener noreferrer" title=${e.calUrl}>${page}</a>
-    ${open ? html`<form class="row nowrap" onSubmit=${save}>
-        <input class="in sm" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key" aria-label=${`Cal.com API key for ${e.name}`} value=${key} onInput=${(x) => setKey(x.target.value)} />
-        <button class="btn sm" disabled=${busy || !key.trim()}>${busy ? 'Saving…' : 'Save'}</button>
-        <button type="button" class="btn2 sm" onClick=${() => { setOpen(false); setKey(''); }}>Cancel</button></form>`
-      : html`<div class="row nowrap">
-        <span class=${`chip ${e.calKey ? 'green' : 'grey'}`}>${e.calKey ? 'Key added' : 'No key'}</span>
-        <button class="linkbtn" onClick=${() => setOpen(true)}>${e.calKey ? 'Change' : 'Add key'}</button>
-        ${e.calKey && html`<button class="linkbtn danger" disabled=${busy} onClick=${() => setRemoving(true)}>Remove</button>`}</div>`}
-    ${removing && html`<${Ask} title=${`Remove ${e.name}'s Cal.com key?`} text="They can then change their hours only in Cal.com." no="Keep key" yes="Remove"
-      onYes=${() => { setRemoving(false); send({ remove: true }, `Cal.com key removed for ${e.name}.`); }} onNo=${() => setRemoving(false)} />`}
-  </div>`;
-}
-
-function OwnerExperts({ data, reload }) {
-  const [busy, setBusy] = useState('');
-  const [blocking, setBlocking] = useState(null);
-  const setAccess = async (e, enabled) => {
-    setBlocking(null);
-    setBusy(e.id);
-    try {
-      await api('/api/owner/access', { proId: e.id, enabled });
-      toast(enabled ? `${e.name} can sign in again.` : `${e.name} is blocked and signed out.`);
-      await reload();
-    } catch (x) { toast(x.message, true); }
-    setBusy('');
-  };
-  if (!data.experts.length) return html`<p class="empty">No experts in the admin dashboard yet.</p>`;
-  const dash = html`<span class="muted">—</span>`;
-  // The meeting app they use, and whether their own Zoom or Google account is connected.
-  const meeting = (e) => {
-    const c = e.connected[0];
-    if (c) return html`${APPS[c.app]}<span class=${`hint${c.broken ? ' nolink' : ''}`}>${c.broken ? 'Stopped working' : 'Connected'}</span>`;
-    return e.app ? html`${e.app}${e.appFrom && html`<span class="hint">From ${e.appFrom}</span>`}` : dash;
-  };
-  const signIn = (e) => (e.blocked
-    ? html`<div class="row nowrap"><span class="chip red">Blocked</span><button class="linkbtn" disabled=${busy === e.id} onClick=${() => setAccess(e, true)}>Unblock</button></div>`
-    : e.access ? html`<div class="row nowrap"><span class="chip green">Active</span><button class="linkbtn danger" disabled=${busy === e.id} onClick=${() => setBlocking(e)}>Block</button></div>`
-      : html`<span class="muted">${e.email ? 'Not active in admin' : 'No email in admin'}</span>`);
-  return html`${blocking && html`<${Ask} title=${`Block ${blocking.name}?`} text="They are signed out at once and cannot sign in until you unblock them."
-      no="Don't block" yes="Block" onYes=${() => setAccess(blocking, false)} onNo=${() => setBlocking(null)} />`}
-  <div class="scroll"><table class="t ox"><thead><tr><th scope="col">Expert</th><th scope="col">Teaches</th><th scope="col">Cal.com</th><th scope="col">Meeting</th>
-    <th scope="col" class="num">Sessions today</th><th scope="col">Sign-in</th></tr></thead>
-  <tbody>${data.experts.map((e) => html`<tr>
-    <td><b>${e.name}</b><span class="hint">${e.designation}${e.active ? '' : ' · not active'}</span></td>
-    <td class="nw">${teachLabel(e.teaches)}</td>
-    <td>${e.calUrl ? html`<${CalKey} e=${e} reload=${reload} />` : dash}</td>
-    <td class="nw">${meeting(e)}</td>
-    <td class="num">${e.counts.today || dash}</td>
-    <td>${signIn(e)}</td>
-  </tr>`)}</tbody></table></div>`;
-}
-
-
-// What experts changed in the app's sessions. Each needs the client told (and maybe Cal.com updated), then Mark done.
-const ACTION = { change: 'Moved or changed', cancel: 'Cancelled', add: 'Added' };
-const slotText = (x) => (x ? `${fmtDate(x.date)}, ${fmtTime(x.start)} – ${fmtTime(x.end)}` : '—');
-function OwnerChanges({ list, reload }) {
-  const [busy, setBusy] = useState(0);
-  const done = async (x) => {
-    setBusy(x.id);
-    try { await api('/api/owner/changes/done', { id: x.id }); toast('Marked done.'); await reload(); } catch (e) { toast(e.message, true); }
-    setBusy(0);
-  };
-  const linkNote = (x) => x.before && x.after && x.before.meetUrl !== x.after.meetUrl ? html`<span class="hint">New link: ${x.after.meetUrl || 'none'}</span>` : null;
-  const open = list.filter((x) => x.status === 'open'), closed = list.filter((x) => x.status !== 'open');
-  const table = (rows, isOpen) => html`<div class="scroll"><table class="t"><thead><tr><th scope="col">When</th><th scope="col">Expert</th><th scope="col">What</th><th scope="col">Session</th><th scope="col">Was</th><th scope="col">Now</th><th scope="col"><span class="sr">Action</span></th></tr></thead>
-    <tbody>${rows.map((x) => html`<tr>
-      <td class="nw">${new Date(x.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}<span class="hint">${new Date(x.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</span></td>
-      <td>${x.expert}</td>
-      <td class="nw">${ACTION[x.action] ?? x.action}</td>
-      <td><b>${x.title}</b><span class="hint">${x.client ? x.client : plural(x.people, 'person', 'people')}${x.kind === 'group' ? ' · group class' : ''}</span></td>
-      <td class="nw">${slotText(x.before)}</td>
-      <td class="nw">${x.action === 'cancel' ? html`<span class="neg">Cancelled</span>` : slotText(x.after)}${linkNote(x)}</td>
-      <td>${isOpen ? html`<button class="btn2" disabled=${busy === x.id} onClick=${() => done(x)}>Mark done</button>` : html`<span class="chip green">Done</span>`}</td></tr>`)}</tbody></table></div>`;
-  return html`
-    ${open.length ? table(open, true) : html`<p class="good">Nothing waiting.</p>`}
-    ${closed.length > 0 && html`<h2 class="h2">Done in the last 30 days</h2>${table(closed, false)}`}`;
 }
 
 render(html`<${App} />`, document.getElementById('root'));

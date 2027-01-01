@@ -3,7 +3,7 @@
 // This dashboard reads the app's own tables (professionals, customers, sessions, custom_services). It writes to only
 // one of them: sessions, when an expert changes, cancels or adds one of their own sessions. Experts, clients and
 // services are managed in the Cradlewell admin dashboard, never here.
-// Everything else this dashboard keeps is in its own tables, all named xd_...: experts the owner blocked, attendance,
+// Everything else this dashboard keeps is in its own tables, all named xd_...: experts the Cradlewell team blocked (admin dashboard), attendance,
 // the sessions experts changed, meetings checked on Zoom or Google Meet, each expert's
 // connected Zoom or Google account, and passwords (hashed) with Forgot password links.
 import mysql from 'mysql2/promise';
@@ -21,7 +21,7 @@ export const config = () => ({
 });
 
 const SCHEMA = [
-  // Every active expert may sign in; a row here with enabled 0 means the owner blocked them. token_ver goes up when
+  // Every active expert may sign in; a row here with enabled 0 means the Cradlewell team blocked them (admin dashboard → Experts). token_ver goes up when
   // they are blocked, so earlier sign-ins stop working.
   `CREATE TABLE IF NOT EXISTS xd_access (
     pro_id VARCHAR(20) PRIMARY KEY,
@@ -40,7 +40,7 @@ const SCHEMA = [
     marked_at BIGINT NOT NULL,
     INDEX (pro_id)
   )`,
-  // Sessions an expert changed, cancelled or added (in the app's sessions table), so the owner can tell the client and
+  // Sessions an expert changed, cancelled or added (in the app's sessions table), so the Cradlewell team (admin dashboard → Expert changes) can tell the client and
   // update Cal.com, then mark it done. One row per change; a whole group class is one row with all its session IDs.
   `CREATE TABLE IF NOT EXISTS xd_changes (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -68,7 +68,7 @@ const SCHEMA = [
     step INT NOT NULL,
     updated_at BIGINT NOT NULL
   )`,
-  // Each Cal.com expert's own Cal.com API key (added by the owner on the owner's Experts page), sealed with XD_SECRET
+  // Each Cal.com expert's own Cal.com API key (no longer used: the key is now saved with the expert in the admin dashboard, professionals.cal_key), sealed with XD_SECRET
   // (lib/seal.mjs), to show and change their weekly hours in Cal.com. username: the Cal.com account it is for.
   `CREATE TABLE IF NOT EXISTS xd_calkeys (
     pro_id VARCHAR(20) PRIMARY KEY,
@@ -76,7 +76,7 @@ const SCHEMA = [
     username VARCHAR(120) NOT NULL,
     added_at BIGINT NOT NULL
   )`,
-  // Passwords people chose (server/auth.mjs): a salted scrypt hash only. who: expert:<pro_id> or owner:<email>.
+  // Passwords people chose (server/auth.mjs): a salted scrypt hash only. who: expert:<pro_id> (owner:<email> rows are from the old owner login).
   // No row: the default password still works for them.
   `CREATE TABLE IF NOT EXISTS xd_passwords (
     who VARCHAR(140) PRIMARY KEY,

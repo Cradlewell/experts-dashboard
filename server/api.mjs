@@ -1,11 +1,9 @@
 // The dashboard's API: /api/...  Every answer is JSON. Calls that change something must be POST with a JSON body;
 // the sign-in cookie is SameSite=Strict, so other websites cannot make them.
 import { login, sendReset, resetPassword, changePassword, usesDefault, sessionCookie, clearCookie, signedIn, isSecure, cleanEmail, validEmail } from './auth.mjs';
-import { expertView, changeSession, cancelSession, shareLink, ownerExperts, setAccess, changes, changeHandled } from './data.mjs';
-import { connectStart, connectFinish, disconnect, oauthReady } from './connect.mjs';
+import { expertView, changeSession, cancelSession, shareLink } from './data.mjs';
+import { connectStart, connectFinish, disconnect } from './connect.mjs';
 import { timesOf, saveTimes } from './times.mjs';
-import { setCalKey, removeCalKey } from './calsched.mjs';
-import { allExperts } from './experts.mjs';
 import { joinInfo, join } from './join.mjs';
 import { pushOn, serverKey, subscribe, unsubscribe } from './push.mjs';
 import { chatList, chatThread, chatSend, chatFile, chatFileGet, FILE_MAX } from './messages.mjs';
@@ -107,9 +105,7 @@ export async function handleApi(req, res, url) {
 
     if (path === '/api/me' && method === 'GET') {
       const defaultPassword = await usesDefault(me);
-      return send(res, 200, me.role === 'owner'
-        ? { role: 'owner', email: me.email, name: me.name, designation: 'Cradlewell team', defaultPassword }
-        : { role: 'expert', email: me.email, name: me.name, designation: me.expert.designation, nav: nav(me.expert.teaches), defaultPassword });
+      return send(res, 200, { role: 'expert', email: me.email, name: me.name, designation: me.expert.designation, nav: nav(me.expert.teaches), defaultPassword });
     }
     if (path === '/api/me/password' && method === 'POST') {
       if (tooMany(req, 'password', 20)) return send(res, 429, { error: 'Too many tries. Please wait a few minutes.' });
@@ -161,20 +157,6 @@ export async function handleApi(req, res, url) {
       if (path === '/api/expert/disconnect' && method === 'POST') { const b = await readJson(req); await disconnect(me.id, String(b.app ?? '')); return send(res, 200, { ok: true }); }
     }
 
-    // --- the owner's pages ---
-    if (path.startsWith('/api/owner')) {
-      if (me.role !== 'owner') return send(res, 403, { error: 'Only for the owner.' });
-      if (path === '/api/owner/experts' && method === 'GET') return send(res, 200, { experts: await ownerExperts(), connectReady: oauthReady() });
-      if (path === '/api/owner/calkey' && method === 'POST') { // each expert's Cal.com API key: only the owner adds or removes it
-        const b = await readJson(req), e = (await allExperts()).find((x) => x.id === String(b.proId ?? ''));
-        if (!e) throw Object.assign(new Error('Expert not found.'), { status: 404, expose: true });
-        if (b.remove) await removeCalKey(e.id); else await setCalKey(e, b.key);
-        return send(res, 200, { ok: true });
-      }
-      if (path === '/api/owner/access' && method === 'POST') { const b = await readJson(req); await setAccess(me, String(b.proId ?? ''), !!b.enabled); return send(res, 200, { ok: true }); }
-      if (path === '/api/owner/changes' && method === 'GET') return send(res, 200, { changes: await changes() });
-      if (path === '/api/owner/changes/done' && method === 'POST') { const b = await readJson(req); await changeHandled(me, b.id); return send(res, 200, { ok: true }); }
-    }
     return send(res, 404, { error: 'Not found.' });
   } catch (e) {
     if (e.expose) return send(res, e.status ?? 400, { error: e.message, ...e.extra });

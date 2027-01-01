@@ -2,11 +2,12 @@
 
 A separate website where each Cradlewell expert signs in and sees **only their own** classes, 1-to-1 sessions and
 clients, sees who came (attendance fills itself in; experts do not mark it), and can change, cancel or add their own sessions. Every active expert with an email in the
-admin dashboard can sign in and do everything on their own dashboard; the owner can block one.
+admin dashboard can sign in and do everything on their own dashboard; the Cradlewell team can block one in the admin
+dashboard (Experts page).
 
 It uses the Cradlewell app's MySQL database. Experts, clients and services are still managed in the Cradlewell admin
 dashboard. The one app table this dashboard writes to is `sessions`, when an expert changes, cancels or adds one of
-their own sessions; each such change is listed for the owner.
+their own sessions; each such change is listed in the admin dashboard (Expert changes).
 
 ## What experts see
 
@@ -37,8 +38,8 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
   then what is still to come, each with **Change** (move or cancel it for this client only). Experts cannot add
   sessions. Clients appear by name only: no phone numbers or emails.
 - Changes go straight into the app's `sessions` table: cancelling sets the status to `cancelled`, the app's own way
-  (no row is deleted). The dashboard does not email the client or change Cal.com: the owner's **Changes** page lists
-  each change for that.
+  (no row is deleted). The dashboard does not email the client or change Cal.com: the admin dashboard's **Expert
+  changes** page lists each change for that.
 
 ### Messages
 
@@ -47,20 +48,20 @@ counts unread messages from them only. A name search sits on top. Text, photos (
 own chat tables (chat_messages, chat_files; the Cradlewell server makes them), so the family reads and answers in the app
 (Appointment details → Message). The Cradlewell server deletes messages and files 48 hours after they were sent.
 
-## What the owner sees
+## Managed in the Cradlewell admin dashboard
 
-Sign in with an address listed in `OWNER_EMAILS`.
+There is no owner sign-in here. The Cradlewell team does this in the admin dashboard:
 
-- **Experts**: every expert from the admin dashboard. Every active one with an email there can sign in (an expert
-  with no email must get one in the admin dashboard first). **Block** signs one out at once and keeps them out (for
-  someone who has left, say); **Unblock** lets them back. Making an expert inactive in the admin dashboard also
-  stops them.
-- **Changes**: sessions experts moved, cancelled or added: when, who, the session, what it was and what it is now.
-  Tell the client (and update Cal.com if needed), then **Mark done**.
+- **Experts** page: each expert's **Experts dashboard** column. Every active expert with an email can sign in;
+  **Block** signs one out at once and keeps them out (someone who left, say), **Unblock** lets them back. Making an
+  expert inactive also stops them. Each expert's **Cal.com API key** is saved in their profile (Edit expert →
+  Calendar); with it, My times shows and saves their Cal.com hours.
+- **Expert changes** page: sessions experts moved, cancelled or added here: when, who, the session, what it was and
+  what it is now. Tell the client (and update Cal.com if needed), then **Mark done**.
 
 ## Signing in
 
-Email and password. Every expert (and the owner) starts with the default password **`expert@123`**
+Email and password. Every expert starts with the default password **`expert@123`**
 (`XD_DEFAULT_PASSWORD` changes it). Until they change it, a banner asks them to: **Change password** at the bottom
 left (current password, then the new one twice; at least 8 characters). Only a salted scrypt hash is kept
 (`xd_passwords`); a new password signs out their other browsers.
@@ -85,7 +86,7 @@ npm run demo-db                 # optional: a demo database (cradlewell_xd_demo)
 npm start                       # http://localhost:5180
 ```
 
-For the demo database set `MYSQL_DATABASE=cradlewell_xd_demo`, `OWNER_EMAILS=owner@example.com` and
+For the demo database set `MYSQL_DATABASE=cradlewell_xd_demo` and
 `XD_DEV_CODES=1` (emails, such as Forgot password links, are printed in the terminal instead of sent). Demo
 experts: neha@, sowmya@, meera@, ritu@, kavya@, anjali@example.com (password `expert@123`), and Pooja (no email, so she cannot).
 `npm run demo-db` refuses any database whose name does not end in `_demo` or `_test`.
@@ -99,7 +100,6 @@ Tests: `npm test` (rules) and `npm run test:e2e` (the whole server against `crad
 | `PORT` | default 5180 |
 | `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` | the Cradlewell app's database |
 | `MYSQL_SOCKET` | on the live server: MySQL's socket, e.g. /var/run/mysqld/mysqld.sock (used instead of host and port) |
-| `OWNER_EMAILS` | owner addresses, comma separated |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | email for Forgot password links (same as the Cradlewell app) |
 | `XD_SECURE_COOKIE=1` | on the live server (behind HTTPS) |
 | `XD_BEHIND_PROXY=1` | behind nginx on the same server: the sign-in limits count each visitor by the address nginx passes on (only on connections from this machine, so someone reaching port 5180 directly cannot fake it) |
@@ -163,7 +163,7 @@ connected Zoom/Google and reminder browsers stop, and the new person sets a pass
 
 (MySQL lets you grant on these tables before they exist; the dashboard makes them.)
 
-On its first start the server makes its tables: `xd_access` (experts the owner blocked), `xd_attendance`,
+On its first start the server makes its tables: `xd_access` (experts blocked in the admin dashboard), `xd_attendance`,
 `xd_changes`, `xd_passwords`, `xd_resets`, `xd_meetings` (meetings checked on Zoom or Google Meet), `xd_links` (meetings
 it made), `xd_busy` (times experts are busy in their Google Calendar), `xd_connections`
 (each expert's connected Zoom or Google account, its tokens encrypted with a key made from `XD_SECRET`), `xd_joins`
@@ -244,7 +244,7 @@ Each expert has their own Zoom or Google account (yoga: Zoom; everything else: G
 **Connect Zoom** or **Connect Google**, sign in, and allow access. That is all: an expert added in the
 admin dashboard later does the same, with no change to `.env.local` and no restart. They can **Disconnect** there at any
 time; if Zoom or Google stops the connection (a changed password, access removed), it says "Stopped working" and they
-press **Connect again**. The owner's Experts page shows who has connected.
+press **Connect again**.
 
 Set up once (the buttons show only for the apps set up here):
 
@@ -290,12 +290,12 @@ calendar:
   timetable per class, `custom_services.group_class`). A yoga teacher's weekly hours may not take one of those times
   away: saving hours that drop a time the old hours covered is refused, naming the class (e.g. "Prenatal Yoga at 6:30
   pm on Wednesdays"). Hours that never covered it are left alone, and nothing moves on its own.
-- **On Cal.com.** Each expert has their own Cal.com account. Only the owner adds an expert's Cal.com API key (from
-  that expert's Cal.com → Settings → Developer → API keys), on the owner's **Experts** page next to their Cal.com link
-  (**Add key**, **Change key**, **Remove**); experts cannot add or remove one. With a key, My times shows the schedule their booking link's event uses,
+- **On Cal.com.** Each expert has their own Cal.com account. The Cradlewell team saves an expert's Cal.com API key (from
+  that expert's Cal.com → Settings → Developer → API keys) in the admin dashboard, in their profile (Edit expert →
+  Calendar); experts cannot add or remove one. With a key, My times shows the schedule their booking link's event uses,
   with Weekly hours and the event's **Session length** to change (date overrides already in Cal.com are kept as they are),
-  and **Save** writes them to Cal.com (a new length is for bookings from then on; booked sessions keep their times). The key is checked first (it must be for the account in their booking link) and kept sealed in
-  `xd_calkeys` with `XD_SECRET`, and never sent back to any page. A Cradlewell key in `CAL_API_KEY` works too, for any
+  and **Save** writes them to Cal.com (a new length is for bookings from then on; booked sessions keep their times). The admin dashboard checks the key first (it must be for the account in their booking link); it is kept in
+  `professionals.cal_key` and never sent to any page. (`xd_calkeys`, where the old owner login kept keys, is no longer read.) A Cradlewell key in `CAL_API_KEY` works too, for any
   expert whose link is on that one account. Without a key: the same Weekly hours, read only, worked out from the next
   four weeks of their Cal.com free times, and **Edit in Cal.com**.
 - **Booked sessions first.** Turning off a day or removing a time where families have booked is refused:
@@ -308,7 +308,7 @@ calendar:
   The link is saved in the session, so the family's app, this dashboard and the attendance check all use it. When a
   session is moved the meeting moves (the family gets Google's update); when it is cancelled the meeting is removed.
 - **Before the expert connects**, bookings have no meeting link yet (the app's placeholder): the expert's Overview
-  asks them to connect, and the owner's Experts page counts them under "No link".
+  asks them to connect.
 - Cal.com bookings, and a session the expert gave a link of their own (Change), are never touched.
 
 ### A company account that hosts the meetings

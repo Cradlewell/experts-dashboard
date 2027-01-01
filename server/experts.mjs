@@ -33,7 +33,7 @@ const shape = (r, groupIds, kinds) => ({
   teaches: teachesOf(list(r.services), groupIds, kinds.get(r.id) ?? new Set()),
 });
 
-// Every expert in the admin dashboard (sample profiles left out). blocked: the owner took their access away.
+// Every expert in the admin dashboard (sample profiles left out). blocked: the Cradlewell team took their access away (admin dashboard → Experts).
 // access: they can sign in (active in the admin dashboard, with an email there, and not blocked).
 export async function allExperts() {
   const [rows] = await db().query(
@@ -47,7 +47,7 @@ export async function allExperts() {
   });
 }
 
-// One expert who may sign in, or null. Every active expert with an email may, unless the owner blocked them
+// One expert who may sign in, or null. Every active expert with an email may, unless the Cradlewell team blocked them
 // (an xd_access row with enabled 0). No row at all: never blocked.
 export async function expertWithAccess(where, value) {
   const col = where === 'email' ? 'LOWER(TRIM(p.email))' : 'p.id';

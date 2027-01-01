@@ -3,7 +3,6 @@
 // may not do. Usage: npm run test:e2e
 process.env.XD_MAIL_TEST = '1';
 process.env.MYSQL_DATABASE = 'cradlewell_xd_test';
-process.env.OWNER_EMAILS = 'owner@example.com';
 delete process.env.XD_DEV_CODES;
 process.env.XD_DEFAULT_PASSWORD = ''; // the default password is expert@123, whatever .env.local says
 // Experts connecting their own Zoom and Google: test app keys (Zoom and Google themselves are faked below), no company
@@ -34,6 +33,16 @@ setConnectionsOn((await connect()).connections);
 const srv = makeServer().listen(0);
 await new Promise((r) => srv.once('listening', r));
 const base = `http://127.0.0.1:${srv.address().port}`;
+
+// What the Cradlewell admin dashboard does now (there is no owner sign-in here): block or unblock an expert
+// (Experts page), and save an expert's Cal.com API key with them (Edit expert). The same writes, straight to the database.
+async function setAccess(proId, enabled) {
+  await db().query(`INSERT INTO xd_access (pro_id, enabled, token_ver, updated_by, updated_at) VALUES (?,?,?,?,?)
+    ON DUPLICATE KEY UPDATE token_ver = IF(VALUES(enabled) = 0, token_ver + 1, token_ver), enabled = VALUES(enabled),
+      updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`, [proId, enabled ? 1 : 0, enabled ? 0 : 1, 'admin dashboard', Date.now()]);
+  if (!enabled) await db().query('DELETE FROM xd_push_subs WHERE pro_id = ?', [proId]).catch(() => {});
+}
+const setCalKey = (proId, key) => db().query('UPDATE professionals SET cal_key = ? WHERE id = ?', [key, proId]);
 
 let failed = 0, passed = 0;
 const check = (name, ok, extra = '') => { if (ok) passed += 1; else { failed += 1; console.log(`FAIL ${name} ${extra}`); } };
@@ -110,7 +119,7 @@ try {
   check('Neha has 1-to-1 sessions (private yoga)', view.oneCompleted.length > 0 && view.oneUpcoming.length > 0);
   check('Neha has both client lists', view.clientsGroup.length > 0 && view.clientsOne.length > 0);
   check('clients: name only, never a phone number or email', !/@example/.test(JSON.stringify([view.clientsGroup, view.clientsOne, view.groupCompleted, view.oneCompleted, view.oneUpcoming])) && view.clientsGroup.every((c) => !('phone' in c)));
-  check('owner pages closed to experts', (await call('/api/owner/experts', { cookie: neha })).status === 403);
+  check('no owner pages any more', (await call('/api/owner/experts', { cookie: neha })).status === 404);
 
   const done = view.groupCompleted[0].people[0], done2 = view.groupCompleted[0].people[1];
   // Attendance is filled in by itself (Join now: present; nobody joined: absent). Experts cannot mark it.
@@ -188,35 +197,22 @@ try {
 
   check('experts cannot add sessions (Add a session was removed)', (await call('/api/expert/session/add', { cookie: neha, body: { sessionId: person.sessions[0].id, date: moveTo, start: '10:00', end: '11:00' } })).status === 404);
 
-  // --- the owner ---
-  const owner = await signIn('owner@example.com');
-  check('owner signs in', !!owner);
-  check('owner: no expert dashboard', (await call('/api/expert', { cookie: owner })).status === 403);
-  const list = (await call('/api/owner/experts', { cookie: owner })).json.experts;
-  // The meeting app comes from each expert's session links: Neha's are on Zoom, Sowmya's on Google Meet, Kavya has
-  // only Cal.com pages (no Zoom or Meet link).
-  const appOfE = (id) => list.find((e) => e.id === id)?.app;
-  check('meeting app from the real links', appOfE('CW-E-101') === 'Zoom' && appOfE('CW-E-102') === 'Google Meet' && appOfE('CW-E-104') === '', JSON.stringify(list.map((e) => [e.id, e.app])));
-  check('owner sees the 7 experts from the admin dashboard', list.length === 7);
-  check('teaches: Sowmya group, Meera 1-to-1, Neha both', list.find((e) => e.id === 'CW-E-102').teaches.one === false && list.find((e) => e.id === 'CW-E-103').teaches.group === false && list.find((e) => e.id === 'CW-E-101').teaches.one === true);
-  check('Kavya: no meeting links (Zoom not connected in Cal.com)', list.find((e) => e.id === 'CW-E-104').counts.noLink > 0);
-  check('every expert with an email has access; Pooja (no email) cannot sign in', list.filter((e) => e.email).every((e) => e.access) && list.find((e) => e.id === 'CW-E-106').access === false);
+  // --- no owner sign-in: blocking, the key and the change list are in the Cradlewell admin dashboard ---
+  check('an owner email cannot sign in here', await signIn('owner@example.com') === null);
   const kavya = await signIn('kavya@example.com');
-  check('Kavya signs in without the owner giving access', !!kavya);
+  check('Kavya signs in without anyone giving access', !!kavya);
   const kme = (await call('/api/me', { cookie: kavya })).json;
   check('Kavya (1-to-1 only) has no Group classes tab', JSON.stringify(kme?.nav.map((t) => t.key)) === '["overview","one","clients","messages","times"]'
     && JSON.stringify(kme.nav.find((t) => t.key === 'clients').subs.map((s) => s.key)) === '["clients.one"]', JSON.stringify(kme?.nav));
   const kview = (await call('/api/expert', { cookie: kavya })).json;
   check('Kavya: both client lists and the group lists (empty)', Array.isArray(kview.clientsGroup) && kview.clientsGroup.length === 0 && Array.isArray(kview.clientsOne) && Array.isArray(kview.groupToday));
-  check('experts cannot see the change list', (await call('/api/owner/changes', { cookie: kavya })).status === 403);
-
-  const chg = (await call('/api/owner/changes', { cookie: owner })).json.changes;
-  check('owner sees every change experts made, open', chg.length === 4 && chg.every((x) => x.expert === 'Neha R.' && x.status === 'open'), JSON.stringify(chg.map((x) => x.action)));
+  check('experts cannot see the change list', (await call('/api/owner/changes', { cookie: kavya })).status === 404);
+  // Every change experts made is noted for the admin dashboard's Expert changes page (it reads xd_changes).
+  const [chg] = await db().query('SELECT * FROM xd_changes ORDER BY id');
+  check('every change experts made is noted, open', chg.length === 4 && chg.every((x) => x.pro_id === 'CW-E-101' && x.status === 'open'), JSON.stringify(chg.map((x) => x.action)));
+  const js = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
   const wholeMove = chg.find((x) => x.action === 'change' && x.people > 1);
-  check('a whole-class move is one change with before and after', wholeMove?.before?.start && wholeMove.after.start === '18:00' && wholeMove.client === null);
-  check('mark a change done', (await call('/api/owner/changes/done', { cookie: owner, body: { id: chg[0].id } })).status === 200);
-
-  check('the owner has no Follow-ups page', (await call('/api/owner/followups', { cookie: owner })).status === 404);
+  check('a whole-class move is one change with before and after', js(wholeMove?.before_json)?.start && js(wholeMove.after_json).start === '18:00' && wholeMove.client === null);
 
   // --- Neha connects her own Zoom and Google (Zoom and Google faked here) ---
   const realFetch = globalThis.fetch;
@@ -240,7 +236,6 @@ try {
     view = (await call('/api/expert', { cookie: neha })).json;
     check('Neha can connect Zoom and Google; nothing connected yet', view.connections?.zoom.ready && view.connections.meet.ready && !view.connections.zoom.connected && !view.connections.meet.connected);
     check('Connect when signed out: back to sign in', (await go('/api/expert/connect/zoom')).headers.get('location') === '/');
-    check('the owner cannot connect', (await go('/api/expert/connect/zoom', owner)).headers.get('location') === '/');
     const z = await begin('zoom');
     check('Connect Zoom: off to Zoom with a state, and a Lax __Host- cookie for the way back (no other site can set it)',
       z.r.status === 302 && z.loc.origin === 'https://zoom.us' && z.loc.searchParams.get('client_id') === 'test-zoom-id' && z.loc.searchParams.get('redirect_uri') === `${base}/api/oauth/zoom/callback`
@@ -288,9 +283,6 @@ try {
     try { await tokenFor('CW-E-101', 'zoom'); } catch { threw = true; }
     view = (await call('/api/expert', { cookie: neha })).json;
     check('Zoom refuses the refresh: stopped working, she sees Connect again', threw && view.connections.zoom.broken && view.connections.zoom.connected);
-    const ox = (await call('/api/owner/experts', { cookie: owner })).json;
-    check('owner sees who connected', ox.connectReady.zoom && JSON.stringify(ox.experts.find((e) => e.id === 'CW-E-101').connected) === '[{"app":"zoom","broken":true}]'
-      && ox.experts.find((e) => e.id === 'CW-E-102').connected.length === 0);
 
     const g = await begin('meet');
     check('Connect Google: offline access, the read-only Meet scope', g.loc.origin === 'https://accounts.google.com' && g.loc.searchParams.get('access_type') === 'offline'
@@ -376,17 +368,13 @@ try {
     try {
       check('Cal.com expert without a key: read only', (await call('/api/expert/times', { cookie: ritu })).json.editable === false);
       check('an expert cannot add or remove a Cal.com key', (await call('/api/expert/calkey', { cookie: ritu, body: { key: 'cal_live_ritu123456' } })).status === 404
-        && (await call('/api/owner/calkey', { cookie: ritu, body: { proId: 'CW-E-105', key: 'cal_live_ritu123456' } })).status === 403);
-      const addKey = (key, proId = 'CW-E-105') => call('/api/owner/calkey', { cookie: owner, body: { proId, key } });
-      check('owner adds a key: not a Cal.com key, a refused key, another account, an unknown expert: refused',
-        (await addKey('hello')).status === 400 && (await addKey('cal_live_refused000')).status === 400
-        && /someone-else/.test((await addKey('cal_live_other12345')).json.error) && (await addKey('cal_live_ritu123456', 'CW-E-999')).status === 404);
-      check('owner adds her key: kept sealed', (await addKey('cal_live_ritu123456')).status === 200
-        && await (async () => { const [[r]] = await db().query("SELECT key_enc, username FROM xd_calkeys WHERE pro_id = 'CW-E-105'"); return r.username === 'ritu' && !r.key_enc.includes('ritu123456'); })());
-      const ok = (await call('/api/owner/experts', { cookie: owner })).json.experts.find((x) => x.id === 'CW-E-105');
-      check('owner Experts page: key added, for which account, never the key', ok.calKey?.username === 'ritu' && !JSON.stringify(ok).includes('ritu123456'), JSON.stringify(ok.calKey));
-      const ct = (await call('/api/expert/times', { cookie: ritu })).json;
-      check('with the key: her Cal.com schedule, to change here', ct.editable === true && ct.schedule.name === 'Consultation'
+        && (await call('/api/owner/calkey', { cookie: ritu, body: { proId: 'CW-E-105', key: 'cal_live_ritu123456' } })).status === 404);
+      // The key saved with her in the admin dashboard (it checks the key there). One for another Cal.com account: read only.
+      await setCalKey('CW-E-105', 'cal_live_other12345');
+      check('a key for another Cal.com account: read only', (await call('/api/expert/times?fresh=1', { cookie: ritu })).json.editable === false);
+      await setCalKey('CW-E-105', 'cal_live_ritu123456');
+      const ct = (await call('/api/expert/times?fresh=1', { cookie: ritu })).json;
+      check('with the key saved in the admin dashboard: her Cal.com schedule, to change here', ct.editable === true && ct.schedule.name === 'Consultation'
         && JSON.stringify(ct.hours[1]) === '[{"start":"09:45","end":"19:00"}]' && ct.hours[0].length === 0
         && ct.overrides.length === 1 && ct.overrides[0].unavailable === true, JSON.stringify(ct));
       // The session length of the event in her booking link
@@ -433,9 +421,8 @@ try {
       patched = null;
       check('bad hours or overrides: refused, nothing sent to Cal.com', (await call('/api/expert/times', { cookie: ritu, body: { hours: { 1: [{ start: '12:00', end: '10:00' }] }, overrides: [] } })).status === 400
         && (await call('/api/expert/times', { cookie: ritu, body: { hours: {}, overrides: [{ date: 'soon', unavailable: true }] } })).status === 400 && patched === null);
-      check('owner removes the key: read only again', (await call('/api/owner/calkey', { cookie: owner, body: { proId: 'CW-E-105', remove: true } })).status === 200
-        && (await call('/api/expert/times', { cookie: ritu })).json.editable === false
-        && (await call('/api/owner/experts', { cookie: owner })).json.experts.find((x) => x.id === 'CW-E-105').calKey === null);
+      await setCalKey('CW-E-105', null);
+      check('key removed in the admin dashboard: read only again', (await call('/api/expert/times', { cookie: ritu })).json.editable === false);
       // The shared Cradlewell key (CAL_API_KEY): her event uses the account's default schedule, shared with others.
       process.env.CAL_API_KEY = 'cal_live_ritu123456';
       patched = null;
@@ -579,13 +566,14 @@ try {
     await db().query("DELETE FROM sessions WHERE id = 'CW-S-LNK3'");
   } finally { globalThis.fetch = realFetch; }
 
-  check('block Neha', (await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-101', enabled: false } })).status === 200);
+  await setAccess('CW-E-101', false); // blocked in the admin dashboard
   check('Neha is signed out at once', (await call('/api/expert', { cookie: neha })).status === 401);
   check('and cannot sign in, even with her password', await signIn('neha@example.com', 'neha-pass-2') === null);
   n = outbox.length;
   check('and gets no reset link', (await call('/api/auth/forgot', { body: { email: 'sowmya@example.com' } })).status === 200 && outbox.length === n + 1
     && (await call('/api/auth/forgot', { body: { email: 'neha@example.com' } })).status === 200 && outbox.length === n + 1);
-  check('unblocked: the old cookie still does not work', (await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-101', enabled: true } })).status === 200 && (await call('/api/me', { cookie: neha })).status === 401);
+  await setAccess('CW-E-101', true);
+  check('unblocked: the old cookie still does not work', (await call('/api/me', { cookie: neha })).status === 401);
   check('unblocked: signs in again with her password', !!(await signIn('neha@example.com', 'neha-pass-2')));
 
   // --- Sowmya: group only ---
@@ -741,9 +729,6 @@ try {
       check('HashCal: My times shows the weekly times, read only', t?.provider === 'hashcal' && t.editable === false && t.length === 30
         && JSON.stringify(t.hours[2]) === '[{"start":"11:00","end":"12:00"}]' && JSON.stringify(t.hours[3]) === '[{"start":"11:00","end":"11:30"}]' && t.hours[1].length === 0, JSON.stringify(t));
       check('HashCal: opened again soon, not asked again', (await call('/api/expert/times', { cookie: kavya })).status === 200 && asked === 1);
-      const ox = (await call('/api/owner/experts', { cookie: await signIn('owner@example.com') })).json;
-      const kx = (ox?.experts ?? ox ?? []).find?.((e) => e.id === 'CW-E-104');
-      check("HashCal: the owner's Meeting column says Zoom, from HashCal (no session link yet)", kx?.app === 'Zoom' && kx.appFrom === 'HashCal', JSON.stringify(kx && { app: kx.app, appFrom: kx.appFrom }));
       check('HashCal: saving here is refused (changed in HashCal)', (await call('/api/expert/times', { cookie: kavya, body: { hours: {}, overrides: [] } })).status === 400);
       await db().query("UPDATE professionals SET cal_url = 'https://cal.hashboard.in/clinic/gone' WHERE id = 'CW-E-104'");
       const g = (await call('/api/expert/times', { cookie: await signIn('kavya@example.com') })).json;
@@ -770,7 +755,7 @@ try {
     const meera = await signIn('meera@example.com');
     const k = await call('/api/expert/push/key', { cookie: meera });
     check('push: the server key for the browser', k.status === 200 && Buffer.from(k.json.key, 'base64url').length === 65);
-    check('push: only for experts', (await call('/api/expert/push/key', { cookie: await signIn('owner@example.com') })).status === 403);
+    check('push: only for signed-in experts', (await call('/api/expert/push/key')).status === 401);
     const ua = createECDH('prime256v1'); ua.generateKeys();
     const keys = { p256dh: ua.getPublicKey('base64url'), auth: 'BTBZMqHH6r4Tts7J_aSIgg' };
     const endpoint = 'https://fcm.googleapis.com/fcm/send/test-meera';
@@ -856,8 +841,9 @@ try {
     await call('/api/me/password', { cookie: await signIn('ritu.new@example.com', 'ritu-new-1'), body: { current: 'ritu-new-1', next: 'ritu-new-2' } });
     check('a new password: the browsers getting her reminders stop', await subs() === 0);
     await sub('c');
-    check('blocked: the browsers getting her reminders stop', (await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-105', enabled: false } })).status === 200 && await subs() === 0);
-    await call('/api/owner/access', { cookie: owner, body: { proId: 'CW-E-105', enabled: true } });
+    await setAccess('CW-E-105', false);
+    check('blocked: the browsers getting her reminders stop', await subs() === 0);
+    await setAccess('CW-E-105', true);
     setIdentityOn(false);
   }
 
