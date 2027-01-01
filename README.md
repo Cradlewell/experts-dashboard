@@ -19,7 +19,7 @@ Every expert sees every tab (a tab for a kind they do not teach is simply empty)
 | Group classes | Today · Upcoming · Completed |
 | 1-to-1 sessions | Today · Upcoming · Completed |
 | Clients | Group · 1-to-1 |
-| My times | weekly hours like Cal.com's availability page (each day on or off, with its ranges), for experts on the Cradlewell calendar (days off are set by the Cradlewell team in the admin dashboard); the same hours read from Cal.com, read only, for the rest; for an expert whose booking link is on HashCal (`https://cal.hashboard.in/<name>/<page>`), that page's weekly times and session length, read only (changed in HashCal) |
+| My times | weekly hours like Cal.com's availability page (each day on or off, with its ranges), and **Specific dates** (a date with its own hours, or unavailable; it replaces that day's weekly hours, saved for the app as `professionals.date_slots`), for experts on the Cradlewell calendar; the same hours read from Cal.com, read only, for the rest; for an expert whose booking link is on HashCal (`https://cal.hashboard.in/<name>/<page>`), that page's weekly times and session length, read only (changed in HashCal) |
 
 - **Today** lists all of today's classes and sessions. Once a class has ended it shows how many booked, came and
   were absent; **See who came** opens the names, each present or absent.
@@ -115,12 +115,13 @@ experts' own session changes), and has its own `xd_` tables:
 ```sql
 CREATE USER 'experts_dashboard'@'localhost' IDENTIFIED BY '…a long password…';
 GRANT SELECT ON cradlewell.professionals TO 'experts_dashboard'@'localhost';
-GRANT UPDATE (work_days, slots, day_slots) ON cradlewell.professionals TO 'experts_dashboard'@'localhost';
+GRANT UPDATE (work_days, slots, day_slots, date_slots) ON cradlewell.professionals TO 'experts_dashboard'@'localhost';
 GRANT SELECT ON cradlewell.customers TO 'experts_dashboard'@'localhost';
 GRANT UPDATE (version) ON cradlewell.customers TO 'experts_dashboard'@'localhost';
 GRANT SELECT, UPDATE ON cradlewell.meta TO 'experts_dashboard'@'localhost';
 GRANT SELECT, INSERT, UPDATE ON cradlewell.sessions TO 'experts_dashboard'@'localhost';
 GRANT SELECT ON cradlewell.custom_services TO 'experts_dashboard'@'localhost';
+GRANT UPDATE (group_class) ON cradlewell.custom_services TO 'experts_dashboard'@'localhost';
 GRANT SELECT, INSERT, UPDATE ON cradlewell.chat_messages TO 'experts_dashboard'@'localhost';
 GRANT SELECT, INSERT ON cradlewell.chat_files TO 'experts_dashboard'@'localhost';
 GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cradlewell.xd_access TO 'experts_dashboard'@'localhost';
@@ -287,9 +288,14 @@ calendar:
   the times the expert is busy in their own Google Calendar (copied every 10 minutes into `xd_busy`: times only, never
   what the events are).
 - **Yoga times.** Prenatal and postnatal yoga run at the times the Cradlewell team sets in the admin dashboard (one
-  timetable per class, `custom_services.group_class`). A yoga teacher's weekly hours may not take one of those times
-  away: saving hours that drop a time the old hours covered is refused, naming the class (e.g. "Prenatal Yoga at 6:30
-  pm on Wednesdays"). Hours that never covered it are left alone, and nothing moves on its own.
+  timetable per class, `custom_services.group_class`), on any weekday (the app picks the days by the number of classes
+  bought). A yoga teacher's weekly hours may not simply drop one of those times. When the hours she changed or added
+  can hold the class (6:30 pm taken out of Monday, 7–8 pm put in), Save asks **Move your Prenatal Yoga class?**, with
+  the new time to pick and how many booked classes move with it. **Move class and save** changes the class time the
+  app shows families, adds the new time to her hours on every class day, and moves each class booked at the old time
+  (as Change does; families' apps reload). **Keep my hours** changes nothing. When no changed hours can hold it, the
+  save is refused, naming the class (e.g. "Prenatal Yoga at 6:30 pm on Wednesdays"). Hours that never covered a class
+  are left alone.
 - **On Cal.com.** Each expert has their own Cal.com account. The Cradlewell team saves an expert's Cal.com API key (from
   that expert's Cal.com → Settings → Developer → API keys) in the admin dashboard, in their profile (Edit expert →
   Calendar); experts cannot add or remove one. With a key, My times shows the schedule their booking link's event uses,

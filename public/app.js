@@ -38,7 +38,7 @@ async function api(path, body) {
   const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== '/api/me' && !path.startsWith('/api/auth/')) location.reload(); // signed out (or access removed)
-  if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong. Please try again.'), { conflicts: j.conflicts });
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong. Please try again.'), { conflicts: j.conflicts, yoga: j.yoga });
   return j;
 }
 
@@ -761,6 +761,112 @@ function useWeekEdit(hours, setHours, onChange = () => {}) {
   };
 }
 
+// Date overrides (the Cradlewell calendar), laid out like Cal.com's: each date with its own hours, or unavailable all
+// day; it replaces that day's weekly hours. "Add an override" opens a month calendar to pick one or more dates and the
+// hours for them. dates: [{date, unavailable, ranges}], sorted; hours: the weekly hours (new dates start with theirs).
+const FULL_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const Pencil = () => html`<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5 2.5 13.5l1-3.1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
+const Bin = () => html`<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2.5 4.5h11M6.5 4.5V3h3v1.5M4 4.5l.7 8.5h6.6l.7-8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ovDate = (d) => { const x = new Date(`${d}T00:00:00Z`); return `${DAYS[x.getUTCDay()]}, ${x.getUTCDate()} ${FULL_MONTHS[x.getUTCMonth()]}`; };
+const addDaysTo = (d, n) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+
+function DatesCard({ dates, setDates, hours, today }) {
+  const [open, setOpen] = useState(null); // the dialog: {picked: [dates], unavailable, ranges}
+  const rangesFor = (d) => { const w = new Date(`${d}T00:00:00Z`).getUTCDay(); return (hours?.[w]?.length ? hours[w] : [{ start: '09:00', end: '17:00' }]).map((x) => ({ ...x })); };
+  const save = (o) => {
+    const picked = new Set(o.picked);
+    setDates([...dates.filter((x) => !picked.has(x.date)), ...o.picked.map((date) => ({ date, unavailable: o.unavailable, ranges: o.unavailable ? [] : o.ranges.map((x) => ({ ...x })) }))]
+      .sort((a, b) => a.date.localeCompare(b.date)));
+    setOpen(null);
+  };
+  return html`<section class="card wk" aria-labelledby="dt-h">
+    <header class="wkhead row"><div class="grow"><h2 id="dt-h">Date overrides</h2><p class="muted">Add dates when your availability changes from your daily hours.</p></div></header>
+    ${dates.map((o) => html`<div class="ovrow" key=${o.date}>
+      <div class="grow"><b>${ovDate(o.date)}</b><div class="muted small">${o.unavailable ? 'Unavailable all day' : o.ranges.map((r) => `${calTime(r.start)} – ${calTime(r.end)}`).join(', ')}</div></div>
+      <button class="ib box" aria-label=${`Change ${ovDate(o.date)}`} title="Edit" onClick=${() => setOpen({ picked: [o.date], unavailable: o.unavailable, ranges: o.unavailable ? rangesFor(o.date) : o.ranges.map((x) => ({ ...x })), editing: true })}><${Pencil} /></button>
+      <button class="ib box del" aria-label=${`Delete ${ovDate(o.date)}`} title="Delete" onClick=${() => setDates(dates.filter((x) => x.date !== o.date))}><${Bin} /></button>
+    </div>`)}
+    <div class="wkpad"><button class="btn2" onClick=${() => setOpen({ picked: [], unavailable: false, ranges: [{ start: '09:00', end: '17:00' }] })}><${Plus} /> Add an override</button></div>
+    ${open && html`<${OverrideDialog} init=${open} today=${today} taken=${dates.map((x) => x.date)} rangesFor=${rangesFor} onSave=${save} onClose=${() => setOpen(null)} />`}
+  </section>`;
+}
+
+// The Add an override dialog: a month calendar (pick one or more dates) and "Which hours are you free?".
+function OverrideDialog({ init, today, taken, rangesFor, onSave, onClose }) {
+  const ref = useRef();
+  const [o, setO] = useState(init);
+  const [ym, setYm] = useState((init.picked[0] ?? today).slice(0, 7));
+  useEffect(() => { ref.current.showModal(); }, []);
+  const last = addDaysTo(today, 365);
+  const [y, m] = ym.split('-').map(Number);
+  const first = `${ym}-01`, startDow = new Date(`${first}T00:00:00Z`).getUTCDay();
+  const inMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const cells = [...Array(startDow).fill(null), ...Array.from({ length: inMonth }, (_, i) => `${ym}-${String(i + 1).padStart(2, '0')}`)];
+  const move = (n) => { const x = new Date(Date.UTC(y, m - 1 + n, 1)); setYm(x.toISOString().slice(0, 7)); };
+  const toggle = (d) => {
+    const picked = o.picked.includes(d) ? o.picked.filter((x) => x !== d) : [...o.picked, d].sort();
+    // The first date picked brings its weekday's hours, as Cal.com does.
+    setO({ ...o, picked, ...(!o.picked.length && picked.length && !o.editing && { ranges: rangesFor(d) }) });
+  };
+  const setRange = (i, k, v) => setO({ ...o, ranges: o.ranges.map((x, j) => (j === i ? { ...x, [k]: v } : x)) });
+  const addRange = () => { const l = o.ranges.at(-1), st = l ? Math.min(toM(l.end) + 60, 1380) : 540; setO({ ...o, ranges: [...o.ranges, { start: toT(st), end: toT(Math.min(st + 60, 1439)) }] }); };
+  const bad = !o.unavailable && (!o.ranges.length || o.ranges.some((r) => toM(r.end) <= toM(r.start)));
+  return html`<dialog class="ask ovdlg" ref=${ref} aria-labelledby="ovd-t" onCancel=${(e) => { e.preventDefault(); onClose(); }}>
+    <h2 id="ovd-t">Select the dates to override</h2>
+    <div class="ovbody">
+      <div class="ovcal">
+        <div class="row ovmonth"><b class="grow">${FULL_MONTHS[m - 1]} <span class="muted">${y}</span></b>
+          <button class="ib box" aria-label="Previous month" disabled=${ym <= today.slice(0, 7)} onClick=${() => move(-1)}>‹</button>
+          <button class="ib box" aria-label="Next month" disabled=${ym >= last.slice(0, 7)} onClick=${() => move(1)}>›</button></div>
+        <div class="ovgrid" role="group" aria-label=${`${FULL_MONTHS[m - 1]} ${y}`}>
+          ${DAYS.map((d) => html`<span class="ovwd">${d.toUpperCase()}</span>`)}
+          ${cells.map((d) => (!d ? html`<span></span>` : html`<button class=${`ovday${o.picked.includes(d) ? ' on' : ''}${taken.includes(d) && !o.picked.includes(d) ? ' has' : ''}`}
+            disabled=${d < today || d > last} aria-pressed=${o.picked.includes(d)} aria-label=${ovDate(d)} onClick=${() => toggle(d)}>${Number(d.slice(8))}</button>`))}
+        </div>
+      </div>
+      ${o.picked.length > 0 && html`<div class="ovhours">
+        <b>Which hours are you free?</b>
+        ${!o.unavailable ? html`<div class="wkranges">${o.ranges.map((r, i) => html`<div class="wkr">
+            <${TimePick} label="From" value=${r.start} onChange=${(v) => setRange(i, 'start', v)} />
+            <span class="dash" aria-hidden="true">–</span>
+            <${TimePick} label="Until" value=${r.end} onChange=${(v) => setRange(i, 'end', v)} />
+            ${o.ranges.length > 1 ? html`<button class="ib" aria-label=${`Remove ${calTime(r.start)} to ${calTime(r.end)}`} onClick=${() => setO({ ...o, ranges: o.ranges.filter((_, j) => j !== i) })}><${Cross} /></button>`
+              : html`<button class="ib box" aria-label="Add hours" title="Add hours" onClick=${addRange}><${Plus} /></button>`}
+          </div>`)}${o.ranges.length > 1 && html`<div><button class="ib box" aria-label="Add hours" title="Add hours" onClick=${addRange}><${Plus} /></button></div>`}</div>`
+          : html`<p class="muted small">You will not be available on ${o.picked.length === 1 ? 'this date' : 'these dates'}.</p>`}
+        <label class="switch"><input type="checkbox" checked=${o.unavailable} onChange=${(e) => setO({ ...o, unavailable: e.target.checked })} /><span class="knob" aria-hidden="true"></span>Mark unavailable (All day)</label>
+      </div>`}
+    </div>
+    <div class="row end">
+      <button class="btn2" onClick=${onClose}>Close</button>
+      <button class="btn" disabled=${!o.picked.length || bad} onClick=${() => onSave(o)}>${o.editing ? 'Save override' : o.picked.length > 1 ? `Add ${o.picked.length} overrides` : 'Add override'}</button>
+    </div>
+  </dialog>`;
+}
+
+// A yoga class the new hours take a time from (6:30 pm no longer in Monday's hours): move it to a time in the new
+// hours? The class then runs at that time on every class day, her hours on those days follow, and the classes booked
+// at the old time move too. list: [{id, name, from, options, booked, people}].
+function MoveClassAsk({ list, busy, onNo, onYes }) {
+  const ref = useRef();
+  const [pick, setPick] = useState(() => Object.fromEntries(list.map((c) => [`${c.id}|${c.from}`, c.options[0]])));
+  useEffect(() => { ref.current.showModal(); }, []);
+  return html`<dialog class="ask mvask" ref=${ref} aria-labelledby="mv-t" onCancel=${(e) => { e.preventDefault(); onNo(); }}>
+    <h2 id="mv-t">${list.length === 1 ? `Move your ${list[0].name} class?` : 'Move your yoga classes?'}</h2>
+    ${list.map((c) => { const k = `${c.id}|${c.from}`; return html`<div class="mvone">
+      <p><b>${c.name}</b> at ${fmtTime(c.from)} is no longer in your hours.</p>
+      <label class="lab">Move it to
+        <select class="in" value=${pick[k]} onChange=${(e) => setPick({ ...pick, [k]: e.target.value })}>${c.options.map((o) => html`<option value=${o}>${fmtTime(o)}</option>`)}</select></label>
+      ${c.people > 0 && html`<p class="small">${plural(c.booked, 'booked class', 'booked classes')} (${plural(c.people, 'booking')}) at ${fmtTime(c.from)} move to ${fmtTime(pick[k])} too. Families see the new time in the app.</p>`}
+    </div>`; })}
+    <p class="muted small">The class moves on every class day (Monday to Friday), and your hours on those days are changed to match.</p>
+    <div class="row end">
+      <button class="btn2" onClick=${onNo}>Keep my hours</button>
+      <button class="btn" disabled=${busy} onClick=${() => onYes(list.map((c) => ({ id: c.id, from: c.from, to: pick[`${c.id}|${c.from}`] })))}>${busy ? 'Moving…' : list.length === 1 ? 'Move class and save' : 'Move classes and save'}</button>
+    </div>
+  </dialog>`;
+}
+
 const weekCard = (rows, sub) => html`<section class="card wk" aria-labelledby="wk-h">
   <header class="wkhead"><h2 id="wk-h">Weekly hours</h2><p class="muted">${sub}</p></header>${rows}</section>`;
 
@@ -909,11 +1015,13 @@ function Times() {
   const [hours, setHours] = useState(null); // the page's copy, saved with Save
   const [step, setStep] = useState(60);
   const [ovs, setOvs] = useState([]); // Cal.com date overrides: not shown, sent back as they are so a save keeps them
+  const [dates, setDates] = useState([]); // specific dates (the Cradlewell calendar), the page's copy
   const [len, setLen] = useState(null); // Cal.com session length (minutes), the page's copy
   const [busy, setBusy] = useState(false);
   const [clash, setClash] = useState(null); // {message, list}
+  const [moveAsk, setMoveAsk] = useState(null); // yoga classes the new hours take a time from: [{id, name, from, options, booked, people}]
   const load = (fresh) => api(`/api/expert/times${fresh ? '?fresh=1' : ''}`).then((x) => {
-    setT(x); setHours(x.hours ?? null); setStep(x.step ?? 60); setOvs(x.overrides ?? []); setLen(x.event?.length ?? null); setErr('');
+    setT(x); setHours(x.hours ?? null); setStep(x.step ?? 60); setOvs(x.overrides ?? []); setDates(x.dates ?? []); setLen(x.event?.length ?? null); setErr('');
   }, (x) => setErr(x.message));
   useEffect(() => { load(); }, []);
   useEffect(() => { // On Cal.com: back from changing the hours there, read them again
@@ -926,7 +1034,11 @@ function Times() {
   if (!t) return err ? html`<p class="err" role="alert">${err}</p>` : html`<p class="muted">Loading…</p>`;
   const run = async (fn, done) => {
     setBusy(true); setClash(null);
-    try { await fn(); toast(done); await load(); } catch (x) { if (x.conflicts) setClash({ message: x.message, list: x.conflicts }); else toast(x.message, true); }
+    try { const r = await fn(); toast(typeof done === 'function' ? done(r) : done); setMoveAsk(null); await load(); }
+    catch (x) {
+      if (x.yoga?.length && x.yoga.every((y) => y.options.length)) setMoveAsk(x.yoga); // ask where to move the class
+      else if (x.conflicts) setClash({ message: x.message, list: x.conflicts }); else toast(x.message, true);
+    }
     setBusy(false);
   };
   const saveBar = (dirty, onSave, onUndo, left) => html`<div class="wkbar"><span class="muted">${dirty ? 'Unsaved changes' : left}</span>
@@ -966,15 +1078,18 @@ function Times() {
           <select class="in" value=${len} onChange=${(e) => setLen(Number(e.target.value))}>${lengths.map((n) => html`<option value=${n}>${mins(n)}</option>`)}</select></label></aside>`}</div>`;
   }
 
-  // The Cradlewell calendar: weekly hours become start times.
-  const dirty = !sameHours(hours, t.hours) || step !== t.step;
-  const save = () => run(() => api('/api/expert/times', { hours, step }), 'Saved. Families can book you in these hours.');
+  // The Cradlewell calendar: weekly hours and specific dates become start times.
+  const dirty = !sameHours(hours, t.hours) || step !== t.step || JSON.stringify(dates) !== JSON.stringify(t.dates ?? []);
+  const saved = (r) => (r?.moved?.length ? `Saved. ${r.moved.map((m) => `${m.name} now at ${fmtTime(m.to)}${m.people ? ` (${plural(m.people, 'booking')} moved)` : ''}`).join('; ')}.` : 'Saved. Families can book you in these hours.');
+  const save = (moveClasses) => run(() => api('/api/expert/times', { hours, step, dates, ...(moveClasses && { moveClasses }) }), saved);
   return html`
-    ${saveBar(dirty, save, () => { setHours(t.hours); setStep(t.step); setClash(null); }, '')}
+    ${saveBar(dirty, () => save(), () => { setHours(t.hours); setStep(t.step); setDates(t.dates ?? []); setClash(null); }, '')}
     ${clashList}
+    ${moveAsk && html`<${MoveClassAsk} list=${moveAsk} busy=${busy} onNo=${() => setMoveAsk(null)} onYes=${(moves) => save(moves)} />`}
     <div class="wkpage">
       <div class="stack">
         ${weekCard(html`<${WeekRows} hours=${hours} edit=${edit} />`, 'Set the times you are available each day')}
+        <${DatesCard} dates=${dates} setDates=${(d) => { setDates(d); setClash(null); }} hours=${hours} today=${t.today} />
       </div>
       <aside class="wkside">
         <label class="lab">Session length

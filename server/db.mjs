@@ -66,7 +66,8 @@ const SCHEMA = [
     pro_id VARCHAR(20) PRIMARY KEY,
     hours JSON NOT NULL,
     step INT NOT NULL,
-    updated_at BIGINT NOT NULL
+    updated_at BIGINT NOT NULL,
+    dates JSON NULL
   )`,
   // Each Cal.com expert's own Cal.com API key (no longer used: the key is now saved with the expert in the admin dashboard, professionals.cal_key), sealed with XD_SECRET
   // (lib/seal.mjs), to show and change their weekly hours in Cal.com. username: the Cal.com account it is for.
@@ -216,6 +217,9 @@ export async function connect() {
   // Join links no longer ask for the email, so a family with none on file is kept too.
   const [[je]] = await db().query(`SELECT IS_NULLABLE AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'xd_joins' AND column_name = 'email'`);
   if (je?.n === 'NO') await db().query('ALTER TABLE xd_joins MODIFY email VARCHAR(190) NULL');
+  // My times keeps the specific dates as typed too ([{date, unavailable, ranges}]).
+  const [[hd]] = await db().query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'xd_hours' AND column_name = 'dates'`);
+  if (!Number(hd.n)) await db().query('ALTER TABLE xd_hours ADD COLUMN dates JSON NULL');
   const ok = { meetings: true, connections: true };
   try { await db().query(MEETINGS); }
   catch (e) { ok.meetings = false; console.log(`Auto attendance off: cannot make the xd_meetings table (${e.code ?? e.message}). See the README, "Database user".`); }

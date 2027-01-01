@@ -20,7 +20,7 @@ export async function makeDemo(database = process.env.MYSQL_DATABASE || 'cradlew
   for (const sql of [
     `CREATE TABLE IF NOT EXISTS professionals (id VARCHAR(20) PRIMARY KEY, kind ENUM('expert','nurse') NOT NULL, name VARCHAR(80) NOT NULL, role VARCHAR(30) NOT NULL DEFAULT 'consultant',
       designation VARCHAR(80) NOT NULL, email VARCHAR(120) NULL, active TINYINT(1) NOT NULL DEFAULT 1, cal_url VARCHAR(255) NULL, cal_key VARCHAR(255) NULL, mode VARCHAR(60) NULL, services JSON NULL,
-      work_days JSON NULL, slots JSON NULL, day_slots JSON NULL, sort_order INT NOT NULL DEFAULT 0, sample TINYINT(1) NOT NULL DEFAULT 0)`,
+      work_days JSON NULL, slots JSON NULL, day_slots JSON NULL, date_slots JSON NULL, sort_order INT NOT NULL DEFAULT 0, sample TINYINT(1) NOT NULL DEFAULT 0)`,
     `CREATE TABLE IF NOT EXISTS customers (id VARCHAR(20) PRIMARY KEY, name VARCHAR(80) NOT NULL, mobile VARCHAR(20) NULL, email VARCHAR(120) NULL, version INT NOT NULL DEFAULT 1)`,
     `CREATE TABLE IF NOT EXISTS meta (k VARCHAR(40) PRIMARY KEY, v BIGINT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS leaves (id INT AUTO_INCREMENT PRIMARY KEY, pro_id VARCHAR(20) NOT NULL, from_date DATE NOT NULL, to_date DATE NOT NULL,

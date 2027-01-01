@@ -435,7 +435,7 @@ try {
   const ver = async () => Number((await db().query("SELECT v FROM meta WHERE k = 'version'"))[0][0].v);
   let v0 = await ver();
   const dow = (d) => new Date(`${d}T00:00:00Z`).getUTCDay();
-  const saved = async () => (await db().query("SELECT work_days, slots, day_slots FROM professionals WHERE id = 'CW-E-103'"))[0][0];
+  const saved = async () => (await db().query("SELECT work_days, slots, day_slots, date_slots FROM professionals WHERE id = 'CW-E-103'"))[0][0];
   const plus = (t, m) => { const x = Number(t.slice(0, 2)) * 60 + Number(t.slice(3)) + m; return `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`; };
   const range = (t) => ({ start: t, end: plus(t, tm.step) }); // one start time
   // Only more times (Monday one at 07:00, Sunday on at 11:30): no booking loses its time.
@@ -473,8 +473,28 @@ try {
     && JSON.stringify((await saved()).day_slots[1]) === JSON.stringify(tm.week[1]) && (await saved()).day_slots[0][0] === '11:30');
   check('the hours come back as typed', JSON.stringify((await call('/api/expert/times', { cookie: meera })).json.hours[0]) === '[{"start":"11:30","end":"13:15"}]');
   check('overlapping hours: refused', (await call('/api/expert/times', { cookie: meera, body: { step: 60, hours: { 1: [{ start: '09:00', end: '12:00' }, { start: '11:00', end: '13:00' }] } } })).status === 400);
-  check('My times has no date overrides (days off are set in the admin dashboard)', !('leaves' in (await call('/api/expert/times', { cookie: meera })).json)
+  check('My times has no leave list (days off are set in the admin dashboard)', !('leaves' in (await call('/api/expert/times', { cookie: meera })).json)
     && (await call('/api/expert/leave', { cookie: meera, body: { from: addDays(today, 120) } })).status === 404);
+
+  // Specific dates: a date with its own hours or unavailable, saved where the app reads them (date_slots).
+  {
+    const d1 = addDays(today, 200), d2 = addDays(today, 201);
+    const saveD = (dates, hours = hrs) => call('/api/expert/times', { cookie: meera, body: { hours, step: tm.step, dates } });
+    v0 = await ver();
+    const sd = await saveD([{ date: d1, ranges: [{ start: '10:00', end: plus('10:00', tm.step) }] }, { date: d2, unavailable: true }]);
+    const ds = (await saved()).date_slots;
+    check('specific dates: saved for the app (own hours, or none), the app told', sd.status === 200 && JSON.stringify(ds[d1]) === '["10:00"]' && JSON.stringify(ds[d2]) === '[]' && await ver() === v0 + 1, JSON.stringify(sd.json));
+    const back = (await call('/api/expert/times', { cookie: meera })).json.dates;
+    check('specific dates come back as typed', JSON.stringify(back) === JSON.stringify([{ date: d1, unavailable: false, ranges: [{ start: '10:00', end: plus('10:00', tm.step) }] }, { date: d2, unavailable: true, ranges: [] }]), JSON.stringify(back));
+    check('a date in the past, a year ahead, twice, or hours shorter than a session: refused', (await saveD([{ date: addDays(today, -1), unavailable: true }])).status === 400
+      && (await saveD([{ date: addDays(today, 400), unavailable: true }])).status === 400 && (await saveD([{ date: d1, unavailable: true }, { date: d1, unavailable: true }])).status === 400
+      && (await saveD([{ date: d1, ranges: [{ start: '10:00', end: '10:05' }] }])).status === 400);
+    check('saving the week without dates keeps them', (await call('/api/expert/times', { cookie: meera, body: { hours: hrs, step: tm.step } })).status === 200 && JSON.stringify((await saved()).date_slots[d1]) === '["10:00"]');
+    const [[bk]] = await db().query("SELECT date, start FROM sessions WHERE pro_id = 'CW-E-103' AND mode = 'online' AND status = 'confirmed' AND date > ? AND JSON_EXTRACT(data, '$.group') IS NULL ORDER BY date LIMIT 1", [addDays(today, 1)]);
+    const clashD = await saveD([{ date: bk.date, unavailable: true }]);
+    check('a date off where a family booked: refused, that session listed', clashD.status === 409 && clashD.json.conflicts.some((c) => c.date === bk.date && c.start === bk.start), JSON.stringify(clashD.json));
+    check('removing every date: back to weekly hours', (await saveD([])).status === 200 && JSON.stringify((await saved()).date_slots) === '{}');
+  }
 
   // Her Google connected (as if through Connect Google), Google faked.
   const now = Date.now();
@@ -681,6 +701,28 @@ try {
       && (await call('/api/expert/times', { cookie: nehaC })).json.hours[3].length === 2, JSON.stringify(away.json));
     check('hours that never covered a yoga time are left alone (Saturday added, Monday evening was never there)',
       (await saveHours(week({ ...covering, 6: [['10:00', '12:00']] }))).status === 200);
+    let mon = addDays(nowIST().date, 1);
+    while (new Date(`${mon}T00:00:00Z`).getUTCDay() !== 1) mon = addDays(mon, 1);
+    const offMon = await call('/api/expert/times', { cookie: nehaC, body: { step: 60, hours: week(covering), dates: [{ date: mon, unavailable: true }] } });
+    check('a specific date may not take a yoga class away either', offMon.status === 409 && /^Your yoga class runs on Mon \d+ \w+: Prenatal Yoga at 8 am, Prenatal Yoga at 7:30 pm/.test(offMon.json.error), JSON.stringify(offMon.json));
+    // Wednesday evening changed from 7–9 pm to 8:30–9:30 pm: the 7:30 pm class can move to 8:30 pm. Asked first, with
+    // the classes booked then; once she says yes, the class time, her hours on every class day and the booked class move.
+    let wed = addDays(nowIST().date, 2);
+    while (new Date(`${wed}T00:00:00Z`).getUTCDay() !== 3) wed = addDays(wed, 1);
+    await db().query(`INSERT INTO sessions (id, booking_id, customer_id, pro_id, service_id, title, date, start, end, mode, status, data) VALUES ('CW-S-MV1','BK-MV1','CW-C-JN1','CW-E-101','prenatal-yoga','Prenatal Yoga Class',?,'19:30','20:30','online','confirmed','{"group": true}')`, [wed]);
+    const moved = week({ ...covering, 3: [['07:00', '10:00'], ['20:30', '21:30']] });
+    const ask = await saveHours(moved);
+    const y0 = ask.json.yoga?.[0];
+    check('hours that move a yoga time: asked where to move it, with the classes booked then', ask.status === 409 && y0?.id === 'prenatal-yoga' && y0.from === '19:30'
+      && JSON.stringify(y0.options) === '["20:30"]' && y0.booked === 1 && y0.people === 1, JSON.stringify(ask.json));
+    check('a move to a time outside the new hours: refused', (await call('/api/expert/times', { cookie: nehaC, body: { step: 60, hours: moved, moveClasses: [{ id: 'prenatal-yoga', from: '19:30', to: '12:00' }] } })).status === 400);
+    const go = await call('/api/expert/times', { cookie: nehaC, body: { step: 60, hours: moved, moveClasses: [{ id: 'prenatal-yoga', from: '19:30', to: '20:30' }] } });
+    const gc = JSON.parse(await yogaRow());
+    const nh = (await call('/api/expert/times', { cookie: nehaC })).json.hours;
+    const [[mv1]] = await db().query("SELECT start, end FROM sessions WHERE id = 'CW-S-MV1'");
+    check('moved: the class time the app shows, her hours on every class day, and the booked class', go.status === 200 && go.json.moved?.[0]?.to === '20:30' && go.json.moved[0].people === 1
+      && JSON.stringify(gc.times.map((x) => x.start)) === '["08:00","20:30"]' && [1, 2, 3, 4, 5].every((d) => nh[d].some((r) => r.start <= '20:30' && r.end >= '21:30'))
+      && mv1.start === '20:30' && mv1.end === '21:30', JSON.stringify({ go: go.json, gc, nh: nh[1], mv1 }));
     await db().query("UPDATE professionals SET cal_url = 'https://cal.com/neha-yoga' WHERE id = 'CW-E-101'");
   }
 
